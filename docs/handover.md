@@ -95,6 +95,7 @@
 | `index.html` | 全部前端 | 中：單檔但要小心全域變數 |
 | `supabase/migrations/001` | 主要資料表 | **極高**：已在各研究室跑過，不能改 |
 | `supabase/migrations/002` | 研究室設定表 | 高：同上 |
+| `supabase/migrations/004`、`005` | 權限的安全修正（005：只有 admin 能管成員與設定） | 高：同上；新的權限修正一律開新檔，並把 `lab_schema_version()` 與 `REQUIRED_SCHEMA_VERSION` 一起往上加 |
 | `wizard/` | 引導式部署網頁 | 低：純前端，壞了也不影響已部署的系統 |
 | `scripts/check-project.mjs` | 結構檢查 | 低，但別放寬檢查 |
 

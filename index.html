@@ -2756,6 +2756,16 @@ td.sticky-col {
       <!-- 情況 3：可以設定 -->
       <form class="setup-form" id="setupForm" novalidate>
         <div class="setup-field">
+          <label for="setupToken">設定碼 <span class="setup-req">*</span></label>
+          <input id="setupToken" name="setupToken" type="text" maxlength="64"
+                 placeholder="例如：ABCD-EFGH-JKMN-PQRS" autocomplete="off" spellcheck="false" required>
+          <p class="setup-hint">引導網頁第 5 步產生、你貼進 Vercel 的那一組（從引導網頁點連結打開會自動填好）。
+            這是用來確認「設定的人就是部署的人」，避免別人搶先打開網址把自己設成管理員。
+            找不到的話：Vercel 專案 → Settings → Environment Variables → <code>SETUP_TOKEN</code>。</p>
+          <p class="setup-error" data-error-for="setupToken" hidden></p>
+        </div>
+
+        <div class="setup-field">
           <label for="setupOrgName">研究室名稱 <span class="setup-req">*</span></label>
           <input id="setupOrgName" name="organizationName" type="text" maxlength="80"
                  placeholder="例如：認知神經科學研究室" autocomplete="organization" required>
@@ -2787,7 +2797,7 @@ td.sticky-col {
         </div>
 
         <div class="setup-field">
-          <label for="setupPassword">設定密碼 <span class="setup-req">*</span></label>
+          <label for="setupPassword">管理員密碼 <span class="setup-req">*</span></label>
           <input id="setupPassword" name="adminPassword" type="password" minlength="8"
                  autocomplete="new-password" required>
           <p class="setup-hint">至少 8 個字元，要同時有英文字母和數字。</p>
@@ -3356,7 +3366,7 @@ td.sticky-col {
                 <option value="researcher">研究人員</option>
                 <option value="study_manager">研究案管理者</option>
                 <option value="admin">管理者</option>
-                <option value="backup_admin">備份管理者</option>
+                <option value="backup_admin">備份管理者（可匯入與還原，不能管理成員）</option>
               </select>
             </div>
             <button type="submit" class="btn btn-primary" style="height:35px; white-space:nowrap;">＋ 加入名冊</button>
@@ -3774,8 +3784,10 @@ td.sticky-col {
     let currentProfile = null;
     let remoteProfiles = [];
 
+    // 主持人：成員名冊、系統設定。backup_admin 不在這裡 —— 它只管備份
+    // （伺服器與資料庫端也一樣擋，見 api/profiles.js 與 005_member_admin_only.sql）。
     function isAdmin() {
-      return ['admin', 'backup_admin'].includes(currentProfile?.role);
+      return currentProfile?.role === 'admin';
     }
 
     function canManageStudies() {
@@ -5668,7 +5680,7 @@ td.sticky-col {
         }
         if (payload.securityFixReady === false && isAdmin()) {
           setAutoUpdateNotice(
-            '⚠️ 資料庫還缺一段安全性修正（第 4 段語法）。請打開引導網頁第 4 步「建立資料表」，按「複製整份語法」，'
+            '⚠️ 資料庫還缺最新的安全性修正（第 4、5 段語法）。請打開引導網頁第 4 步「建立資料表」，按「複製整份語法」，'
               + '貼進 Supabase 的 SQL Editor 按一次 Run（貼兩次不會壞，資料不受影響）。',
             'warn'
           );
@@ -5999,7 +6011,7 @@ td.sticky-col {
     }
 
     // 顯示第一次設定畫面。reason 決定要顯示表單還是「還不能開始」的指引。
-    function showSetupScreen({ backendConfigured } = { backendConfigured: true }) {
+    function showSetupScreen({ backendConfigured, setupTokenConfigured } = { backendConfigured: true }) {
       const gate = document.getElementById('setupGate');
       const form = document.getElementById('setupForm');
       const blocked = document.getElementById('setupBlocked');
@@ -6017,9 +6029,34 @@ td.sticky-col {
         return;
       }
 
+      // 沒設定 SETUP_TOKEN：伺服器一定會擋下設定，先講清楚怎麼補，不要讓人填完整張表才失敗。
+      if (setupTokenConfigured === false) {
+        if (form) form.hidden = true;
+        if (blocked) blocked.hidden = false;
+        if (lead) lead.textContent = '還差一個設定碼，補上之後就能開始設定。';
+        renderBlockedSteps('setupToken');
+        return;
+      }
+
       if (form) form.hidden = false;
       if (blocked) blocked.hidden = true;
       if (lead) lead.textContent = '這是第一次啟動，先花一分鐘建好你的研究室。';
+      prefillSetupToken();
+    }
+
+    // 引導網頁的「開啟我的網站」連結會把設定碼放在網址的 # 後面（#setup-code=…）。
+    // # 後面的東西瀏覽器不會送到伺服器，也不會進 Vercel 的存取紀錄。
+    // 讀到之後立刻從網址列拿掉，免得使用者把帶著設定碼的網址轉貼給別人。
+    function prefillSetupToken() {
+      const match = String(window.location.hash || '').match(/(?:^#|&)setup-code=([^&]+)/);
+      if (!match) return;
+      const input = document.getElementById('setupToken');
+      if (input && !input.value) {
+        try { input.value = decodeURIComponent(match[1]); } catch { input.value = match[1]; }
+      }
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch { /* 舊瀏覽器不支援就算了，不影響設定 */ }
     }
 
     // 各種「還不能開始」的原因，各自給對應的解決步驟。
@@ -6043,12 +6080,22 @@ td.sticky-col {
             '還是不行，把這個網址給維護者，附上你看到的畫面。'
           ]
         },
+        setupToken: {
+          text: '資料庫已經連上了，但這個網站還沒設定「設定碼」（SETUP_TOKEN）。'
+            + '少了它，任何先打開這個網址的人都能把自己設成管理員，所以系統先擋下來。',
+          steps: [
+            '回引導網頁第 5 步（部署網站），環境變數表裡有一列 <code>SETUP_TOKEN</code>，按「複製」。',
+            '到 Vercel 專案 → Settings → Environment Variables，新增 <code>SETUP_TOKEN</code>，貼上剛剛複製的值，按 Save。',
+            '<strong>填好之後一定要 Redeploy。</strong>環境變數是「部署時」才讀進去的。',
+            'Redeploy 完成後，回引導網頁第 6 步（建立管理員），用那裡的「點這裡開啟我的網站」打開，設定碼會自動填好。'
+          ]
+        },
         schema: {
           text: '資料庫連上了，但資料表還沒建立。',
           steps: [
             '打開 Supabase 後台，左邊那排圖示的第 3 個（像 <code>&gt;_</code>）就是 <code>SQL Editor</code>。',
             '回到引導網頁第 4 步（建立資料表），按「複製整份語法」，貼上，按一次 RUN。',
-            '<strong>整份貼一次就好。</strong>語法內部分成三段而且有順序，'
+            '<strong>整份貼一次就好。</strong>語法內部分成五段而且有順序，'
               + '整份貼讓資料庫自己照順序跑完，比一段一段貼更不容易漏。',
             '執行完回到這個網頁重新整理即可。'
           ]
@@ -6095,6 +6142,7 @@ td.sticky-col {
         }
 
         const payload = {
+          setupToken: document.getElementById('setupToken').value.trim(),
           organizationName: document.getElementById('setupOrgName').value.trim(),
           organizationCode: document.getElementById('setupOrgCode').value.trim(),
           adminName: document.getElementById('setupAdminName').value.trim(),
@@ -6178,7 +6226,7 @@ td.sticky-col {
        // 資料庫設定好了，再問「這個部署完成第一次設定了嗎」。
        // 沒完成就直接顯示設定畫面，不要先讓人看到登入框再卡住。
        if (authConfig.setupComplete === false) {
-         showSetupScreen({ backendConfigured: true });
+         showSetupScreen({ backendConfigured: true, setupTokenConfigured: authConfig.setupTokenConfigured });
          return;
        }
        // 套用研究室名稱（登入畫面上也要看得到，才知道自己開對網站）

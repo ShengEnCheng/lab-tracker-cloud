@@ -33,7 +33,8 @@ import {
 import { APP_VERSION } from '../src/lib/app-info.js';
 import { cronSecretConfigured } from './backup.js';
 
-const ADMIN_ROLES = new Set(['admin', 'backup_admin']);
+// 系統設定只有主持人能改（跟成員管理同一條規則；backup_admin 只管備份）。
+const ADMIN_ROLES = new Set(['admin']);
 
 // 從請求標頭推出「這個網站自己的網址」。
 //

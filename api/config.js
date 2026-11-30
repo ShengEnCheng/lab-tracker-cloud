@@ -13,6 +13,7 @@
 
 import { sendJson, supabaseConfig, supabaseHeaders, applyCors } from './_supabase.js';
 import { APP_VERSION, APP_DISPLAY_NAME } from '../src/lib/app-info.js';
+import { setupTokenConfigured } from './setup.js';
 
 export default async function handler(req, res) {
   // 引導網頁從別的網域打這支，需要 CORS 標頭（見 _supabase.js 的說明）。
@@ -56,6 +57,9 @@ export default async function handler(req, res) {
     version: APP_VERSION,
     backendConfigured: true,
     setupComplete,
+    // 還沒設定時，設定畫面要知道「SETUP_TOKEN 設了沒」：沒設就顯示怎麼補，
+    // 而不是讓人填完整張表才被擋下。只回布林值，不回密碼本身。
+    setupTokenConfigured: setupTokenConfigured(),
     organizationName,
     supabaseUrl: config.url,
     anonKey: config.key

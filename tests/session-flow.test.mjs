@@ -16,7 +16,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMockSupabase } from './mock-supabase.mjs';
+import { startMockSupabase, TEST_SETUP_TOKEN } from './mock-supabase.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -98,6 +98,7 @@ const server = await startServer();
 console.log('\n【設定完成後的日常使用：登入 → 讀 → 寫】\n');
 
 const ADMIN = {
+  setupToken: TEST_SETUP_TOKEN,
   organizationName: '認知神經科學研究室',
   organizationCode: 'CNC',
   adminName: '王小明',

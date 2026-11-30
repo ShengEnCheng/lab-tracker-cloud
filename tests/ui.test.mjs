@@ -296,7 +296,57 @@ window.addEventListener('load', () => setTimeout(report, 800));
 </script>`;
 
 // ---------------------------------------------------------------------------
-function runScenario(label, harness, headScript = '') {
+// ---------------------------------------------------------------------------
+// 情境 D／E：資料庫接好了、還沒完成設定 —— 設定碼（SETUP_TOKEN）
+// ---------------------------------------------------------------------------
+function harnessSetupToken({ tokenConfigured }) {
+  return `
+<script>
+window.__uiErrors = [];
+window.addEventListener('error', e => window.__uiErrors.push(String(e.message)));
+window.addEventListener('unhandledrejection', e => window.__uiErrors.push(String(e.reason)));
+window.fetch = async (url) => {
+  if (String(url).includes('/api/config')) {
+    return { ok: true, json: async () => ({
+      app: 'lab-tracker-cloud', version: '1.0.0', backendConfigured: true, setupComplete: false,
+      setupTokenConfigured: ${tokenConfigured}, organizationName: '',
+      supabaseUrl: 'https://example.supabase.co', anonKey: 'sb_publishable_test'
+    }) };
+  }
+  return { ok: false, json: async () => ({}) };
+};
+function report() {
+  const results = [];
+  const check = (name, fn) => {
+    try { results.push({ name, ok: !!fn() }); }
+    catch (error) { results.push({ name, ok: false, detail: String(error && error.message || error) }); }
+  };
+  const $ = id => document.getElementById(id);
+  const visible = el => !!el && !el.hidden && getComputedStyle(el).display !== 'none';
+  if (${tokenConfigured}) {
+    check('顯示設定表單', () => visible($('setupForm')));
+    check('有設定碼欄位', () => !!$('setupToken'));
+    check('從引導網頁連結打開時，設定碼自動填好', () => $('setupToken')?.value === 'ABCD-EFGH-JKLM-NPQR');
+    check('讀完就把設定碼從網址列拿掉（免得連結被轉貼）', () => !String(location.hash).includes('setup-code'));
+    check('管理員密碼欄位標成「管理員密碼」，不會跟設定碼搞混', () =>
+      (document.querySelector('label[for="setupPassword"]')?.textContent || '').includes('管理員密碼'));
+  } else {
+    check('沒設定 SETUP_TOKEN：不顯示填了也會被擋的表單', () => !visible($('setupForm')));
+    check('沒設定 SETUP_TOKEN：顯示怎麼補', () => visible($('setupBlocked'))
+      && ($('setupBlockedSteps')?.textContent || '').includes('SETUP_TOKEN'));
+    check('有強調要 Redeploy', () => /一定要 Redeploy/.test($('setupBlockedSteps')?.textContent || ''));
+  }
+  check('未捕捉到 JavaScript 錯誤', () => window.__uiErrors.length === 0);
+  const pre = document.createElement('pre');
+  pre.id = 'ui-result';
+  pre.textContent = JSON.stringify({ results, errors: window.__uiErrors, width: window.innerWidth }, null, 2);
+  document.body.appendChild(pre);
+}
+window.addEventListener('load', () => setTimeout(report, 800));
+</script>`;
+}
+
+function runScenario(label, harness, headScript = '', hash = '') {
   const dir = mkdtempSync(join(tmpdir(), 'lab-cloud-ui-'));
   const pagePath = join(dir, 'ui-test.html');
   const page = headScript ? html.replace('<head>', '<head>' + headScript) : html;
@@ -306,7 +356,7 @@ function runScenario(label, harness, headScript = '') {
   try {
     dom = execFileSync(CHROME, [
       '--headless=old', '--disable-gpu', '--no-sandbox', '--window-size=1440,900',
-      '--virtual-time-budget=6000', '--dump-dom', `file://${pagePath}`
+      '--virtual-time-budget=6000', '--dump-dom', `file://${pagePath}${hash}`
     ], { encoding: 'utf8', timeout: 90000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -338,7 +388,11 @@ const readyResult = runScenario('情境 B：設定完成（正常使用）', har
 
 const xssResult = runScenario('情境 C：資料裡有惡意內容（XSS）', harnessXss, headSeed);
 
-const total = setupResult.total + readyResult.total + xssResult.total;
-const failed = setupResult.failed + readyResult.failed + xssResult.failed;
+const tokenResult = runScenario('情境 D：從引導網頁連結打開設定畫面', harnessSetupToken({ tokenConfigured: true }), '', '#setup-code=ABCD-EFGH-JKLM-NPQR');
+const noTokenResult = runScenario('情境 E：忘了設定 SETUP_TOKEN', harnessSetupToken({ tokenConfigured: false }));
+
+const all = [setupResult, readyResult, xssResult, tokenResult, noTokenResult];
+const total = all.reduce((sum, r) => sum + r.total, 0);
+const failed = all.reduce((sum, r) => sum + r.failed, 0);
 console.log(`\nUI 測試：${total - failed} 通過，${failed} 失敗`);
 process.exit(failed ? 1 : 0);
