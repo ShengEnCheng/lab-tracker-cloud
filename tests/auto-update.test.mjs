@@ -105,6 +105,9 @@ function runUpdate(labDir, args = [], env = {}) {
       env: {
         ...process.env,
         GIT_TERMINAL_PROMPT: '0',
+        // 這支測的是「同步本身」，範本是本機資料夾、沒有 GitHub 的 CI 結果可查。
+        // 發布閘門另外在 tests/update-gate.test.mjs 測。
+        TEMPLATE_GATE: 'off',
         // 刻意不設 GIT_AUTHOR_*：腳本應該自己從 repo 找出正確的作者。
         ...env
       }

@@ -14,10 +14,10 @@
 **不需要寫任何程式碼。**
 
 1. 打開引導網頁（維護者會給你網址，或直接開 `wizard/index.html`）
-2. 照著畫面上的 7 個步驟做：開始之前 → 申請 GitHub → 建立資料庫（Supabase）→ 建立資料表 → 部署網站（Vercel，部署表單上直接填三個環境變數）→ 建立管理員 → 完成
+2. 照著畫面上的 7 個步驟做：開始之前 → 申請 GitHub → 建立資料庫（Supabase）→ 建立資料表 → 部署網站（Vercel，部署表單上直接填五個環境變數）→ 建立管理員 → 完成
 3. 每一步都有「一鍵複製」與「即時檢查」，沒過關會告訴你哪裡不對
 
-部署完成後，打開你的網址就會看到「第一次設定」畫面，填研究室名稱與管理員帳密即可開始使用。
+部署完成後，從引導網頁的連結打開你的網址就會看到「第一次設定」畫面（設定碼已自動填好），填研究室名稱與管理員帳密即可開始使用。
 
 完整說明見 [docs/installation.md](docs/installation.md)。
 
@@ -42,7 +42,7 @@ src/lib/                  共用邏輯（前端也用得到）
   app-info.js             版號與名稱（唯一來源）
   initial-state.js        示範資料與空白資料
   setup-validation.js     設定表單的驗證規則
-supabase/migrations/      資料庫建表語法（依序執行 001～004；004 是權限的安全修正）
+supabase/migrations/      資料庫建表語法（依序執行 001～005；004、005 是權限的安全修正）
 wizard/                   引導式部署網頁
 scripts/dev-server.mjs    本機開發伺服器（模擬 Vercel）
 scripts/check-project.mjs 專案結構檢查
@@ -79,6 +79,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 - 前端：`SUPABASE_PUBLISHABLE_KEY` 或 `SUPABASE_ANON_KEY`
 - 伺服器：`SUPABASE_SECRET_KEY` 或 `SUPABASE_SERVICE_ROLE_KEY`
 - 備份排程：`CRON_SECRET`（部署時由引導網頁產生；見下方「安全設計」）
+- 第一次設定：`SETUP_TOKEN`（設定碼，部署時由引導網頁產生；見下方「安全設計」）
 
 **有一個實測踩到的坑**：舊制金鑰必須同時放進 `apikey` 與 `Authorization: Bearer` 兩個標頭，
 否則 PostgREST 會把它當匿名請求，RLS 全部擋掉 —— 回應是 HTTP 200 但內容是 `[]`，
@@ -98,6 +99,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 2. `npm run test:all` 全部通過
 3. push 到範本 repo
 4. 程式碼更新不用另外通知：各研究室的 repo 每天會由 `.github/workflows/template-sync.yml` 自動拉新版（研究室可在「系統設定」關掉），
+   **但只會拉「範本 CI（`template-ci`）通過、而且觀察滿 24 小時」的版本**（發布閘門，見 [handover.md](docs/handover.md)），
    推上去後 Vercel 會自動重新部署。一鍵部署做出來的 repo **不是 fork**，所以沒有 Sync fork 按鈕。
 
 **資料不會受影響**，因為資料在 Supabase，不在程式碼裡。研究室更新的是程式碼，
@@ -114,6 +116,8 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 | 設計 | 為什麼 |
 |---|---|
 | 設定完成後不能再設定第二次 | 公開網址的網站若允許重複設定，先看到網址的人就能取得管理員權限 |
+| 第一次設定必須附上 `SETUP_TOKEN`（設定碼） | 部署好到完成設定之間網址已公開、又好猜（`專案名.vercel.app`），只靠「還沒設定過」當鎖，先打開網址的陌生人就能當管理員。沒設 `SETUP_TOKEN` 時一律回 503 `setup_token_missing`，碼不對回 403；比對用 `timingSafeEqual`。引導網頁的連結用 `#setup-code=` 帶入（# 後面不會送到伺服器） |
+| 只有 `admin` 能管理成員與系統設定 | `backup_admin` 曾經共用管理員權限，能把自己升成主持人、或用「新增成員」重設主持人密碼。現在 `api/profiles.js`、`api/update-policy.js` 只認 `admin`，RLS 用 `is_lab_owner()`（005）；備份相關函式仍用 `is_lab_admin()`。`scripts/verify-sql.mjs` 用真的 RLS 實測 |
 | `lab_settings` 沒有 insert 政策 | 第一列只能由伺服器用 secret 金鑰建立，不能由匿名請求建立 |
 | 建立成員時沒帶密碼就隨機產生 | 固定預設密碼等於每個部署都有同一組公開的萬用密碼 |
 | `/api/config` 只回前端金鑰 | 它會送到瀏覽器，secret 金鑰絕不能出現在裡面 |
@@ -122,6 +126,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 | 呼叫者角色一律「先問 Auth 是誰、再查那一列」 | RLS 讓成員讀得到所有人的資料列，取第一列會拿到管理員的角色（`api/profiles.js` 曾因此能被一般成員提權） |
 | 對 Supabase 的請求標頭一律走 `supabaseHeaders()` | 舊制金鑰只放 `apikey` 會被當成匿名、讀到 `[]`；`npm run check` 會擋手寫的 `apikey:` |
 | 使用者填的值進 HTML 一律 `escapeHtml()`；進 `onclick` 等屬性一律 `jsArg()` | 受試者姓名、研究代碼等都是成員自己填的。`escapeHtml` 在 `onclick="f('…')"` 裡擋不住（瀏覽器先把 `&#39;` 還原成 `'` 才執行），曾讓任何成員能在管理員的瀏覽器執行程式、偷走登入身分。`tests/ui.test.mjs` 情境 C 會實測 |
+| 自動更新只套用「CI 通過且觀察滿 24 小時」的版本 | 伺服器握有資料庫最高權限金鑰，範本推錯一次就是所有研究室一起中招。`apply-template-update.sh` 只認 GitHub Actions 回報的 `template-ci` 成功、且完成滿 24 小時（時間取 GitHub 的紀錄，不是 commit 日期）；查不到就不更新。範本 `main` 有分支保護（必須走 PR、CI 必須通過、不能 force push） |
 | 所有頁面送出 `X-Frame-Options: DENY` 等安全標頭（`vercel.json`） | 防止管理頁面被別的網站用 iframe 嵌入做點擊劫持 |
 | 每日備份只認 `CRON_SECRET` | `x-vercel-cron` 標頭誰都能偽造；備份只留最近 30 份，被人連敲會把舊的好備份擠掉。沒設定 `CRON_SECRET` 時一律不放行、回 503 `cron_secret_missing`；`/api/setup-status` 與系統設定頁（`/api/update-policy`）會回 `cronSecretConfigured: false` 提醒補上 |
 

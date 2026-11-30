@@ -10,8 +10,9 @@
 //   not_authorized。直接寫入（service_role 繞過 RLS）搭配明確的 updated_by，
 //   效果相同且意圖更清楚。
 
+import { timingSafeEqual } from 'node:crypto';
 import { sendJson, readJsonBody, supabaseConfig, supabaseHeaders } from './_supabase.js';
-import { validateSetupInput } from '../src/lib/setup-validation.js';
+import { validateSetupInput, normalizeSetupToken } from '../src/lib/setup-validation.js';
 import { buildInitialState, SCHEMA_VERSION } from '../src/lib/initial-state.js';
 import { APP_VERSION } from '../src/lib/app-info.js';
 
@@ -20,6 +21,31 @@ import { APP_VERSION } from '../src/lib/app-info.js';
 // 詳見 _supabase.js 的 buildHeaders()。
 function secretHeaders(secret, extra = {}) {
   return supabaseHeaders(secret, '', extra);
+}
+
+// ---------------------------------------------------------------------------
+// 設定碼（SETUP_TOKEN）：誰可以成為第一個管理員
+// ---------------------------------------------------------------------------
+// 網站部署好、到有人完成「第一次設定」之間，網址已經是公開的。
+// 網址又很好猜（專案名.vercel.app），如果只靠「還沒設定過」當鎖，
+// 先打開網址的陌生人就能把自己設成管理員，研究室的人反而被擋在外面。
+//
+// 所以設定時一定要附上 SETUP_TOKEN：引導網頁在部署前產生一組、請使用者貼進
+// Vercel 的環境變數，只有部署的人知道。沒設定這個變數就一律不讓設定 ——
+// 不設定 ≠ 不需要，寧可擋下來說清楚，也不要回到「誰先到誰當管理員」。
+//
+// 已經完成設定的研究室不受影響：鎖已經鎖上，這個變數之後也用不到。
+export function setupTokenConfigured(env = process.env) {
+  return Boolean(normalizeSetupToken(env.SETUP_TOKEN));
+}
+
+export function isSetupTokenValid(supplied, env = process.env) {
+  const expected = normalizeSetupToken(env.SETUP_TOKEN);
+  if (!expected) return false;
+  const left = Buffer.from(normalizeSetupToken(supplied));
+  const right = Buffer.from(expected);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
 }
 
 async function sbFetch(config, secret, path, options = {}) {
@@ -93,8 +119,9 @@ async function handleStatus(req, res) {
   const lock = await readSetupLock(config, secret);
   if (lock.error) return sendJson(res, 200, { canSetup: false, reason: 'backend_unreachable', detail: lock.error });
   return sendJson(res, 200, {
-    canSetup: !lock.completed,
+    canSetup: !lock.completed && setupTokenConfigured(),
     setupComplete: lock.completed,
+    setupTokenConfigured: setupTokenConfigured(),
     organizationName: lock.organizationName || '',
     version: APP_VERSION
   });
@@ -138,6 +165,23 @@ async function handleSetup(req, res) {
     return sendJson(res, 409, {
       error: 'already_setup',
       message: '這個系統已經完成設定了。如果你忘記密碼，請到 Supabase 後台重設，或聯絡維護者。'
+    });
+  }
+
+  // 設定碼：放在「鎖」之後，讓已經設定過的研究室照樣得到清楚的 409。
+  if (!setupTokenConfigured()) {
+    return sendJson(res, 503, {
+      error: 'setup_token_missing',
+      message: '還沒設定 SETUP_TOKEN，為了避免陌生人搶先把自己設成管理員，現在不能完成設定。'
+        + '請到 Vercel 專案 → Settings → Environment Variables 加上 SETUP_TOKEN'
+        + '（引導網頁第 5 步有產生好的一組），然後 Redeploy。'
+    });
+  }
+  if (!isSetupTokenValid(input.setupToken)) {
+    return sendJson(res, 403, {
+      error: 'invalid_setup_token',
+      errors: { setupToken: '設定碼不對。請用引導網頁第 5 步產生、你貼進 Vercel 的那一組（Vercel 專案 → Settings → Environment Variables → SETUP_TOKEN 可以看到）。' },
+      message: '設定碼不對。'
     });
   }
 

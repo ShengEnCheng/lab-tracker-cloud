@@ -50,6 +50,29 @@ DRY_RUN=0
 FORCE=0
 IGNORE_POLICY=0
 
+# ---------------------------------------------------------------------------
+# 發布閘門：只更新到「範本 CI 通過、而且已經觀察滿 24 小時」的版本
+# ---------------------------------------------------------------------------
+# 為什麼需要：伺服器握有資料庫的最高權限金鑰，而每間研究室每天都會自動
+# 換成範本 main 的程式碼。沒有閘門的話，範本推錯一次（或維護者帳號被盜），
+# 所有研究室隔天一起中招。
+#
+#   · 必須通過 CI：範本 repo 的 .github/workflows/ci.yml 跑完整測試，
+#     GitHub Actions 回報名為 template-ci 的 check run 必須是 success。
+#     check run 只有 GitHub App 能建立，一般的 token 偽造不了。
+#   · 必須觀察滿 GATE_MIN_AGE_HOURS：時間取 GitHub 記錄的 CI 完成時間
+#     （不是 commit 上寫的日期，那個誰都能填）。給維護者一段發現問題、
+#     撤回的時間。
+#
+# 這些常數在「研究室目前那一版」的腳本裡生效：新版範本就算改了它們，
+# 也要等它自己通過閘門、被套用之後才算數。
+#
+# 查不到（網路、API 限流）時「不更新」，但照常留心跳 —— 寧可晚一天，
+# 也不要在沒驗證的情況下換掉伺服器的程式碼。
+GATE_CHECK_NAME="template-ci"
+GATE_MIN_AGE_HOURS=24
+GATE_MAX_CANDIDATES=30
+
 # 距離上次 commit 超過這麼多天，就留一個心跳 commit。
 # GitHub 的門檻是 60 天，留 15 天緩衝（排程可能延遲或失敗幾次）。
 KEEPALIVE_DAYS=45
@@ -123,6 +146,61 @@ is_newer() {
 
 normalize_url() {
   printf '%s' "$1" | sed -e 's#^git@github\.com:#https://github.com/#' -e 's#\.git$##' -e 's#/*$##'
+}
+
+# https://github.com/owner/repo(.git) → owner/repo；不是 GitHub 網址就輸出空字串。
+github_slug() {
+  normalize_url "$1" | sed -n 's#^https://github\.com/\([^/][^/]*/[^/][^/]*\)$#\1#p'
+}
+
+# 呼叫 GitHub API 要帶的授權標頭（只送給 api.github.com）。
+# 有 token 時限流是每小時 1000 次；沒有的話是「同一個 IP」60 次，
+# 而 GitHub 的 runner 是很多人共用 IP，很容易撞到。
+#   1. 環境變數 GITHUB_TOKEN（新版 workflow 會傳進來）
+#   2. actions/checkout 存在 git 設定裡的 token（舊版 workflow 沒傳環境變數，
+#      而 .github/ 不會被同步更新，所以舊研究室要靠這個）
+github_auth_header() {
+  case "$1" in https://api.github.com*) ;; *) return 0 ;; esac
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    printf 'Authorization: Bearer %s' "$GITHUB_TOKEN"
+    return 0
+  fi
+  git config --get http.https://github.com/.extraheader 2>/dev/null || true
+}
+
+# 問 GitHub：這個 commit 的 template-ci 結果。輸出其中一個：
+#   ok        通過，而且已經觀察滿 GATE_MIN_AGE_HOURS
+#   cooldown  通過了，但還在觀察期
+#   none      沒有通過（失敗、還在跑、或根本沒有跑 CI）
+#   error     查不到（網路或 API 錯誤）
+gate_status_of() { # $1 = api base, $2 = owner/repo, $3 = sha
+  local url="$1/repos/$2/commits/$3/check-runs?check_name=${GATE_CHECK_NAME}&filter=latest"
+  local auth json
+  auth="$(github_auth_header "$1")"
+  if [ -n "$auth" ]; then
+    json="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' \
+      -H 'User-Agent: lab-tracker-update-script' -H "$auth" "$url" 2>/dev/null)" || { printf 'error'; return 0; }
+  else
+    json="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' \
+      -H 'User-Agent: lab-tracker-update-script' "$url" 2>/dev/null)" || { printf 'error'; return 0; }
+  fi
+  printf '%s' "$json" | node -e '
+    let text = "";
+    process.stdin.on("data", chunk => { text += chunk; });
+    process.stdin.on("end", () => {
+      let body;
+      try { body = JSON.parse(text); } catch { process.stdout.write("error"); return; }
+      const minAgeMs = Number(process.argv[1]) * 3600 * 1000;
+      const runs = (Array.isArray(body && body.check_runs) ? body.check_runs : [])
+        .filter(run => run && run.name === process.argv[2]
+          && run.app && run.app.slug === "github-actions"
+          && run.status === "completed" && run.conclusion === "success");
+      if (!runs.length) { process.stdout.write("none"); return; }
+      const finished = Math.min(...runs.map(run => Date.parse(run.completed_at) || Infinity));
+      if (!Number.isFinite(finished)) { process.stdout.write("none"); return; }
+      process.stdout.write(Date.now() - finished >= minAgeMs ? "ok" : "cooldown");
+    });
+  ' "$GATE_MIN_AGE_HOURS" "$GATE_CHECK_NAME"
 }
 
 # ---------------------------------------------------------------------------
@@ -370,8 +448,58 @@ if ! git rev-parse --verify --quiet "upstream/$BRANCH" >/dev/null; then
   fail "取不到 upstream/${BRANCH}（repo 網址對嗎？分支名稱對嗎？）"
 fi
 
+# ---------------------------------------------------------------------------
+# 3b. 發布閘門：從範本最新的 commit 往回找，第一個「CI 通過且觀察滿」的就是目標
+# ---------------------------------------------------------------------------
+target_ref="upstream/$BRANCH"
+gate_blocked=0
+if [ "${TEMPLATE_GATE:-on}" = "off" ]; then
+  # 只給測試與維護者本機試跑用。研究室的 workflow 不會設這個變數，
+  # 而範本也改不了研究室的 .github/，所以這個開關不會被範本那邊打開。
+  log "（TEMPLATE_GATE=off：略過發布閘門，直接用範本最新的一版）"
+else
+  gate_api="${GITHUB_API_URL:-https://api.github.com}"
+  gate_api="${gate_api%/}"
+  gate_slug="${TEMPLATE_REPO_SLUG:-$(github_slug "$UPSTREAM_URL")}"
+  verified_sha=""
+  if [ -z "$gate_slug" ]; then
+    log "範本不是 GitHub 上的 repo，無法確認它通過檢查 —— 這次不更新。"
+    gate_blocked=1
+  else
+    tip_sha="$(git rev-parse "upstream/$BRANCH")"
+    for candidate in $(git rev-list --first-parent --max-count="$GATE_MAX_CANDIDATES" "upstream/$BRANCH"); do
+      status="$(gate_status_of "$gate_api" "$gate_slug" "$candidate")"
+      case "$status" in
+        ok) verified_sha="$candidate"; break ;;
+        error)
+          log "查不到範本的檢查結果（網路或 GitHub API 暫時有問題）—— 這次不更新，明天再試。"
+          gate_blocked=1
+          break ;;
+        *) ;;  # cooldown / none：往更舊的版本找
+      esac
+    done
+    if [ "$gate_blocked" = "0" ] && [ -z "$verified_sha" ]; then
+      log "範本最近的版本都還沒通過檢查、或還在 ${GATE_MIN_AGE_HOURS} 小時觀察期 —— 這次不更新。"
+      gate_blocked=1
+    fi
+    if [ -n "$verified_sha" ]; then
+      target_ref="$verified_sha"
+      if [ "$verified_sha" != "$tip_sha" ]; then
+        log "範本最新的 commit 還沒通過檢查或還在觀察期；這次最多更新到 ${verified_sha:0:7}。"
+      else
+        log "範本最新的 commit 已通過檢查並觀察滿 ${GATE_MIN_AGE_HOURS} 小時。"
+      fi
+    fi
+  fi
+fi
+
 current_version="$(version_at "HEAD:package.json")"
-upstream_version="$(version_at "upstream/$BRANCH:package.json")"
+if [ "$gate_blocked" = "1" ]; then
+  # 沒有通過閘門的版本：當成「已是最新」，往下走心跳的邏輯（排程不能因此停掉）。
+  upstream_version="$current_version"
+else
+  upstream_version="$(version_at "$target_ref:package.json")"
+fi
 
 if [ -z "$upstream_version" ]; then
   fail "範本的 package.json 讀不到版號，拒絕更新（避免把 repo 弄成半套）"
@@ -459,7 +587,7 @@ else
   log "（無法保留更新前的版本，繼續）"
 fi
 
-git reset --hard "upstream/$BRANCH" >/dev/null
+git reset --hard "$target_ref" >/dev/null
 
 if [ -d "$KEEP_DIR/.github" ]; then
   rm -rf .github

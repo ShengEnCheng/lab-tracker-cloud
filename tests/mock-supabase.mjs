@@ -55,6 +55,9 @@ function serverKeyAccepted(serverKey, apikey, bearer) {
   return apikey === serverKey || bearer === serverKey;
 }
 
+// 測試用的設定碼（SETUP_TOKEN）。applyEnv 會一併設好，測試送 /api/setup 時帶這組。
+export const TEST_SETUP_TOKEN = 'TEST-SETU-PCOD-E234';
+
 export async function startMockSupabase({ tables = null, secretKey = null } = {}) {
   const state = {
     authUsers: [],
@@ -300,7 +303,7 @@ export async function startMockSupabase({ tables = null, secretKey = null } = {}
         if (state.schemaVersion === null) {
           return send(404, { code: 'PGRST202', message: 'Could not find the function public.lab_schema_version without parameters in the schema cache' });
         }
-        return send(200, state.schemaVersion ?? 4);
+        return send(200, state.schemaVersion ?? 5);
       }
 
       // 寫入共用資料（api/data.js 的 POST）。真實的函式有樂觀鎖：
@@ -413,6 +416,7 @@ export async function startMockSupabase({ tables = null, secretKey = null } = {}
       target.SUPABASE_SECRET_KEY = secret ? state.secretKey : '';
       delete target.SUPABASE_ANON_KEY;
       delete target.SUPABASE_SERVICE_ROLE_KEY;
+      target.SETUP_TOKEN = TEST_SETUP_TOKEN;
     },
     async close() {
       await new Promise(resolve => server.close(resolve));

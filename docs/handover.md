@@ -95,6 +95,7 @@
 | `index.html` | 全部前端 | 中：單檔但要小心全域變數 |
 | `supabase/migrations/001` | 主要資料表 | **極高**：已在各研究室跑過，不能改 |
 | `supabase/migrations/002` | 研究室設定表 | 高：同上 |
+| `supabase/migrations/004`、`005` | 權限的安全修正（005：只有 admin 能管成員與設定） | 高：同上；新的權限修正一律開新檔，並把 `lab_schema_version()` 與 `REQUIRED_SCHEMA_VERSION` 一起往上加 |
 | `wizard/` | 引導式部署網頁 | 低：純前端，壞了也不影響已部署的系統 |
 | `scripts/check-project.mjs` | 結構檢查 | 低，但別放寬檢查 |
 
@@ -544,7 +545,36 @@ GitHub、資料在 Supabase，兩者本來就分開。
 1. 改程式碼
 2. 調整版號：`package.json` 與 `src/lib/app-info.js` 的 `APP_VERSION` 要一致
 3. `npm run test:all` 全部通過
-4. push 到範本 repo
+4. 開 PR、合併進 `main`（`main` 有分支保護：必須走 PR、CI 的 `template-ci` 必須通過）
+5. **等 24 小時**：合併後 CI 會在 `main` 上再跑一次，通過之後要再觀察滿 24 小時，
+   各研究室的自動更新才會拿到這一版（見下面的「發布閘門」）
+
+### 發布閘門：研究室只更新到「CI 通過且觀察滿 24 小時」的版本
+
+伺服器握有資料庫的最高權限金鑰，各研究室又每天自動換成範本的程式碼。沒有閘門的話，
+範本推錯一次（或維護者帳號被盜），所有研究室隔天一起中招。
+
+`scripts/apply-template-update.sh` 不再直接拿 `main` 最新的 commit，而是從最新往回找
+（最多 30 個），挑第一個符合的：
+
+- GitHub Actions 回報、名為 `template-ci` 的 check run 是 `success`
+  （check run 只有 GitHub App 能建立，一般 token 偽造不了；別的 App 回報的不算）
+- 那次 CI 的完成時間（GitHub 記錄的，不是 commit 上寫的日期）距今滿 24 小時
+
+找不到、或查 GitHub API 失敗時**這次不更新**，但照常留心跳 commit（排程不會因此停掉）。
+24 小時這個數字寫在**研究室目前那一版**的腳本裡：新版範本就算改了它，也要先通過舊的閘門才會生效。
+
+這給你一段發現問題的時間：合併後覺得不對，**24 小時內 revert 掉**（revert 本身也要等 24 小時才會
+送出去，但壞掉的那一版永遠不會被套用，因為它之後的版本才是「最新且通過」的）。
+
+閘門擋不住的：維護者帳號被盜、而且 24 小時內都沒人發現。帳號請務必開兩步驟驗證。
+
+測試：`tests/update-gate.test.mjs`（用本機假的 GitHub API 跑真的 git）。
+`TEMPLATE_GATE=off` 可以關掉閘門，只給測試與本機試跑用 —— 研究室的 workflow 不會設它，
+範本也改不了研究室的 `.github/`。
+
+> **不要改 `.github/workflows/ci.yml` 的 job 名稱 `template-ci`**，研究室是用這個名字查的。
+> 改了之後，所有研究室都會停在舊版（而且不會報錯，只會在 Actions 紀錄裡寫「這次不更新」）。
 
 ### 預設做法：自動更新，研究室完全不用動手
 
@@ -556,9 +586,10 @@ GitHub、資料在 Supabase，兩者本來就分開。
 .github/workflows/template-sync.yml   每天 UTC 20:00（台灣清晨 4:00）跑一次
         │
         └─ bash scripts/apply-template-update.sh
-             ├─ 比版號：範本比現在新才動作
+             ├─ 發布閘門：只挑 CI 通過且觀察滿 24 小時的 commit
+             ├─ 比版號：那一版比現在新才動作
              ├─ 保留 .github/（否則排程會把自己刪掉）
-             ├─ reset 到範本的最新版
+             ├─ reset 到通過閘門的那一版
              ├─ 用研究室自己的身分 commit
              └─ push 回自己的 repo → Vercel 自動重新部署
 ```

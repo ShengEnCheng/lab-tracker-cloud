@@ -65,6 +65,11 @@ jobs:
         # 填法：repo → Settings → Secrets and variables → Actions →
         #       Variables → New repository variable
         #       Name: LAB_SITE_URL    Value: https://你們的網址
+        #
+        # GITHUB_TOKEN：腳本要問 GitHub「範本這一版有沒有通過 CI」（發布閘門）。
+        # 帶 token 限流是每小時 1000 次；不帶的話是共用 IP 的 60 次，容易查不到。
+        # 它只用來「讀」公開範本的檢查結果，只會送給 api.github.com。
         env:
           LAB_SITE_URL: ${{ vars.LAB_SITE_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/apply-template-update.sh

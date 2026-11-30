@@ -10,7 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { startMockSupabase } from './mock-supabase.mjs';
+import { startMockSupabase, TEST_SETUP_TOKEN } from './mock-supabase.mjs';
 
 const ROOT = new URL('../', import.meta.url).pathname;
 
@@ -64,6 +64,7 @@ function postJson(url, payload) {
 }
 
 const VALID_SETUP = {
+  setupToken: TEST_SETUP_TOKEN,
   organizationName: '認知神經科學研究室',
   organizationCode: 'CNC',
   adminName: '王小明',
@@ -473,8 +474,15 @@ test('情境：已部署的研究室還沒補跑第 4 段（安全性修正）',
     assert.equal(body.securityFixReady, false);
   });
 
-  await t.test('補跑之後：一切正常', async () => {
+  await t.test('只補到第 4 段、還缺第 5 段：仍然要提醒', async () => {
     mock.state.schemaVersion = 4;
+    const { body } = await jsonFetch(`${api.base}/api/setup-status`);
+    assert.equal(body.securityFixReady, false);
+    assert.match(body.checks.schema.message, /005/);
+  });
+
+  await t.test('補跑之後：一切正常', async () => {
+    mock.state.schemaVersion = 5;
     const { body } = await jsonFetch(`${api.base}/api/setup-status`);
     assert.equal(body.securityFixReady, true);
     assert.equal(body.checks.schema.ok, true);
@@ -524,6 +532,125 @@ test('情境：每日備份的觸發權限', async (t) => {
   });
 
   if (savedSecret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = savedSecret;
+  await api.close();
+  await mock.close();
+});
+
+// ---------------------------------------------------------------------------
+// 設定碼（SETUP_TOKEN）：部署後、完成設定前，網址已經公開。
+// 沒有設定碼，先打開網址的陌生人就能把自己設成管理員。
+test('情境：設定碼擋住搶先設定的人', async (t) => {
+  const mock = await startMockSupabase();
+  mock.applyEnv(process.env);
+  const api = await startApiServer();
+
+  await t.test('沒帶設定碼：422，錯誤標在設定碼欄位', async () => {
+    const { setupToken, ...withoutToken } = VALID_SETUP;
+    const { status, body } = await postJson(`${api.base}/api/setup`, withoutToken);
+    assert.equal(status, 422);
+    assert.ok(body.errors.setupToken);
+  });
+
+  await t.test('設定碼錯：403，沒有建立任何帳號', async () => {
+    const { status, body } = await postJson(`${api.base}/api/setup`, { ...VALID_SETUP, setupToken: 'WRNG-WRNG-WRNG-WRNG' });
+    assert.equal(status, 403);
+    assert.equal(body.error, 'invalid_setup_token');
+    assert.ok(body.errors.setupToken);
+    assert.equal(mock.state.authUsers.length, 0);
+    assert.ok(!mock.state.tables.lab_settings?.[0]?.setup_completed_at);
+  });
+
+  await t.test('伺服器沒設 SETUP_TOKEN：503 setup_token_missing，config 與 setup-status 都看得出來', async () => {
+    delete process.env.SETUP_TOKEN;
+    const { status, body } = await postJson(`${api.base}/api/setup`, VALID_SETUP);
+    assert.equal(status, 503);
+    assert.equal(body.error, 'setup_token_missing');
+    assert.match(body.message, /SETUP_TOKEN/);
+    assert.equal(mock.state.authUsers.length, 0);
+    assert.equal((await jsonFetch(`${api.base}/api/config`)).body.setupTokenConfigured, false);
+    assert.equal((await jsonFetch(`${api.base}/api/setup-status`)).body.setupTokenConfigured, false);
+    const config = await jsonFetch(`${api.base}/api/config`);
+    assert.ok(!JSON.stringify(config.body).includes(TEST_SETUP_TOKEN), '設定碼本身不能出現在公開端點');
+    process.env.SETUP_TOKEN = TEST_SETUP_TOKEN;
+  });
+
+  await t.test('設定碼對：可以完成設定', async () => {
+    const { status, body } = await postJson(`${api.base}/api/setup`, VALID_SETUP);
+    assert.equal(status, 200, JSON.stringify(body));
+  });
+
+  await t.test('完成之後就算有設定碼也不能再設定（409）', async () => {
+    const { status } = await postJson(`${api.base}/api/setup`, { ...VALID_SETUP, adminEmail: 'attacker@example.com' });
+    assert.equal(status, 409);
+  });
+
+  await api.close();
+  await mock.close();
+});
+
+// ---------------------------------------------------------------------------
+// backup_admin（備份管理）以前跟主持人共用權限，能改任何人的角色、也能拿主持人的
+// email「新增成員」重設他的密碼 —— 等於接管主持人帳號。現在只有 admin 能管成員。
+test('情境：備份管理不能管理成員或改系統設定', async (t) => {
+  const mock = await startMockSupabase();
+  mock.applyEnv(process.env);
+  const api = await startApiServer();
+
+  await postJson(`${api.base}/api/setup`, VALID_SETUP);
+  const admin = mock.state.authUsers[0];
+  const adminPasswordBefore = admin.password;
+
+  const backupId = '22222222-3333-4444-8555-666666666666';
+  mock.state.authUsers.push({ id: backupId, email: 'backup@example.edu.tw', password: 'backup-pass-1', email_confirm: true });
+  mock.state.tables.lab_profiles.push({ id: backupId, email: 'backup@example.edu.tw', role: 'backup_admin', active: true });
+  const token = `token-${backupId}`;
+  mock.state.authTokens.push(token);
+  const asBackup = (path, method, payload) => jsonFetch(`${api.base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: payload ? JSON.stringify(payload) : undefined
+  });
+
+  await t.test('可以看名冊', async () => {
+    assert.equal((await asBackup('/api/profiles', 'GET')).status, 200);
+  });
+
+  await t.test('不能把自己升成主持人', async () => {
+    const { status } = await asBackup('/api/profiles', 'PATCH', { id: backupId, email: 'backup@example.edu.tw', role: 'admin' });
+    assert.equal(status, 403);
+    assert.equal(mock.state.tables.lab_profiles.find(row => row.id === backupId).role, 'backup_admin');
+  });
+
+  await t.test('不能拿主持人的 email「新增成員」重設他的密碼', async () => {
+    const { status, body } = await asBackup('/api/profiles', 'POST', { email: admin.email, role: 'researcher' });
+    assert.equal(status, 403);
+    assert.equal(body.generatedPassword, undefined);
+    assert.equal(admin.password, adminPasswordBefore);
+  });
+
+  await t.test('不能新增成員', async () => {
+    const { status } = await asBackup('/api/profiles', 'POST', { email: 'new@example.com', role: 'researcher' });
+    assert.equal(status, 403);
+    assert.ok(!mock.state.authUsers.some(user => user.email === 'new@example.com'));
+  });
+
+  await t.test('不能改自動更新設定', async () => {
+    const { status } = await asBackup('/api/update-policy', 'PATCH', { autoUpdate: false });
+    assert.equal(status, 403);
+  });
+
+  await t.test('主持人照常可以新增成員', async () => {
+    const adminToken = `token-${admin.id}`;
+    if (!mock.state.authTokens.includes(adminToken)) mock.state.authTokens.push(adminToken);
+    const { status, body } = await jsonFetch(`${api.base}/api/profiles`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ email: 'ra2@example.edu.tw', role: 'researcher' })
+    });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.ok(body.generatedPassword);
+  });
+
   await api.close();
   await mock.close();
 });

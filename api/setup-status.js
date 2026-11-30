@@ -16,6 +16,7 @@ import { sendJson, describeConfig, supabaseConfig, supabaseHeaders, applyCors, p
 // 詳見 _supabase.js 的 buildHeaders()。
 import { APP_VERSION, APP_NAME, APP_DISPLAY_NAME } from '../src/lib/app-info.js';
 import { cronSecretConfigured } from './backup.js';
+import { setupTokenConfigured } from './setup.js';
 
 const TABLE_PROBES = ['lab_state', 'lab_profiles', 'lab_settings'];
 
@@ -209,6 +210,8 @@ export default async function handler(req, res) {
     // 每日備份的密碼有沒有設定。沒設定時每日自動備份不會執行（見 api/backup.js）。
     // 刻意放在 checks 外面：系統本身仍然能用，不應該讓「設定完成了沒」的判斷變成失敗。
     cronSecretConfigured: cronSecretConfigured(),
+    // 設定碼有沒有設定。還沒完成設定又沒設它，第一次設定會被擋下（見 api/setup.js）。
+    setupTokenConfigured: setupTokenConfigured(),
     securityFixReady,
     checks: {
       // 全部正常時也要有 environment 這一項：呼叫端（引導網頁）會固定讀
@@ -224,7 +227,7 @@ export default async function handler(req, res) {
         : !securityFixReady
           ? {
               ok: false,
-              message: '資料表都在，但還缺第四段語法（004，權限的安全修正）。系統可以使用，但少了它，被停用的成員或陌生人有機會清光備份、覆蓋資料。請回到引導網頁第 4 步「建立資料表」，按「複製整份語法」貼進 SQL Editor 再執行一次（貼兩次不會壞）。',
+              message: '資料表都在，但還缺最新的安全修正（第四段 004、第五段 005）。系統可以使用，但少了它們，被停用的成員或陌生人有機會清光備份、覆蓋資料，「備份管理」角色也能把自己升成主持人。請回到引導網頁第 4 步「建立資料表」，按「複製整份語法」貼進 SQL Editor 再執行一次（貼兩次不會壞）。',
               missing: ['lab_schema_version()']
             }
           : { ok: true, message: '資料表都在。' },

@@ -16,7 +16,10 @@ import {
 } from './_supabase.js';
 
 const PROFILE_FIELDS = 'id,email,display_name,member_code,role,active,created_at,updated_at';
-const ADMIN_ROLES = new Set(['admin', 'backup_admin']);
+// 只有主持人（admin）能管理成員。backup_admin 以前也在這裡，等於能把自己升成
+// 主持人、或用「新增成員」重設主持人的密碼拿走帳號 —— 但它應該只管備份。
+// 資料庫端的 RLS 也同步收緊（005_member_admin_only.sql）。
+const MEMBER_ADMIN_ROLES = new Set(['admin']);
 const ROLES = new Set(['researcher', 'study_manager', 'admin', 'backup_admin']);
 
 function isUuid(value) {
@@ -60,7 +63,7 @@ async function callerRole(token) {
 function forbidden(res) {
   return sendJson(res, 403, {
     error: 'forbidden',
-    message: '只有管理員可以管理成員帳號。'
+    message: '只有主持人（admin）可以管理成員帳號。'
   });
 }
 
@@ -94,7 +97,7 @@ export default async function handler(req, res) {
     }
 
     // 以下都是寫入，只有管理員能做。
-    if (!ADMIN_ROLES.has(me.role)) return forbidden(res);
+    if (!MEMBER_ADMIN_ROLES.has(me.role)) return forbidden(res);
 
     const body = await readJsonBody(req);
     if (!body || typeof body.email !== 'string' || !body.email.trim()) {
