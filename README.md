@@ -14,10 +14,10 @@
 **不需要寫任何程式碼。**
 
 1. 打開引導網頁（維護者會給你網址，或直接開 `wizard/index.html`）
-2. 照著畫面上的 7 個步驟做：開始之前 → 申請 GitHub → 建立資料庫（Supabase）→ 建立資料表 → 部署網站（Vercel，部署表單上直接填三個環境變數）→ 建立管理員 → 完成
+2. 照著畫面上的 7 個步驟做：開始之前 → 申請 GitHub → 建立資料庫（Supabase）→ 建立資料表 → 部署網站（Vercel，部署表單上直接填五個環境變數）→ 建立管理員 → 完成
 3. 每一步都有「一鍵複製」與「即時檢查」，沒過關會告訴你哪裡不對
 
-部署完成後，打開你的網址就會看到「第一次設定」畫面，填研究室名稱與管理員帳密即可開始使用。
+部署完成後，從引導網頁的連結打開你的網址就會看到「第一次設定」畫面（設定碼已自動填好），填研究室名稱與管理員帳密即可開始使用。
 
 完整說明見 [docs/installation.md](docs/installation.md)。
 
@@ -42,7 +42,7 @@ src/lib/                  共用邏輯（前端也用得到）
   app-info.js             版號與名稱（唯一來源）
   initial-state.js        示範資料與空白資料
   setup-validation.js     設定表單的驗證規則
-supabase/migrations/      資料庫建表語法（依序執行 001～004；004 是權限的安全修正）
+supabase/migrations/      資料庫建表語法（依序執行 001～005；004、005 是權限的安全修正）
 wizard/                   引導式部署網頁
 scripts/dev-server.mjs    本機開發伺服器（模擬 Vercel）
 scripts/check-project.mjs 專案結構檢查
@@ -79,6 +79,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 - 前端：`SUPABASE_PUBLISHABLE_KEY` 或 `SUPABASE_ANON_KEY`
 - 伺服器：`SUPABASE_SECRET_KEY` 或 `SUPABASE_SERVICE_ROLE_KEY`
 - 備份排程：`CRON_SECRET`（部署時由引導網頁產生；見下方「安全設計」）
+- 第一次設定：`SETUP_TOKEN`（設定碼，部署時由引導網頁產生；見下方「安全設計」）
 
 **有一個實測踩到的坑**：舊制金鑰必須同時放進 `apikey` 與 `Authorization: Bearer` 兩個標頭，
 否則 PostgREST 會把它當匿名請求，RLS 全部擋掉 —— 回應是 HTTP 200 但內容是 `[]`，
@@ -114,6 +115,8 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 | 設計 | 為什麼 |
 |---|---|
 | 設定完成後不能再設定第二次 | 公開網址的網站若允許重複設定，先看到網址的人就能取得管理員權限 |
+| 第一次設定必須附上 `SETUP_TOKEN`（設定碼） | 部署好到完成設定之間網址已公開、又好猜（`專案名.vercel.app`），只靠「還沒設定過」當鎖，先打開網址的陌生人就能當管理員。沒設 `SETUP_TOKEN` 時一律回 503 `setup_token_missing`，碼不對回 403；比對用 `timingSafeEqual`。引導網頁的連結用 `#setup-code=` 帶入（# 後面不會送到伺服器） |
+| 只有 `admin` 能管理成員與系統設定 | `backup_admin` 曾經共用管理員權限，能把自己升成主持人、或用「新增成員」重設主持人密碼。現在 `api/profiles.js`、`api/update-policy.js` 只認 `admin`，RLS 用 `is_lab_owner()`（005）；備份相關函式仍用 `is_lab_admin()`。`scripts/verify-sql.mjs` 用真的 RLS 實測 |
 | `lab_settings` 沒有 insert 政策 | 第一列只能由伺服器用 secret 金鑰建立，不能由匿名請求建立 |
 | 建立成員時沒帶密碼就隨機產生 | 固定預設密碼等於每個部署都有同一組公開的萬用密碼 |
 | `/api/config` 只回前端金鑰 | 它會送到瀏覽器，secret 金鑰絕不能出現在裡面 |

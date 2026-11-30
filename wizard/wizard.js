@@ -963,6 +963,39 @@ export function generateCronSecret(fillRandom) {
 }
 
 /**
+ * generateSetupCode
+ *
+ * 產生「設定碼」（SETUP_TOKEN）：第一次設定時要填，用來確認「設定的人就是部署的人」。
+ * 網站部署好到完成設定之間網址已經公開，沒有這組碼，先打開網址的陌生人就能把
+ * 自己設成管理員（見 api/setup.js）。
+ *
+ * 格式是 XXXX-XXXX-XXXX-XXXX，字元集刻意避開 0/O、1/I 這些容易看錯的字，
+ * 32 個字元 × 16 位 = 80 位元亂數。跟 CRON_SECRET 不同，它要讓人看得懂、
+ * 必要時能手打，所以不用一長串十六進位。
+ *
+ * @param {(bytes: Uint8Array) => Uint8Array} [fillRandom] 測試時可注入；預設用 crypto.getRandomValues
+ * @returns {string}
+ */
+export const SETUP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export function generateSetupCode(fillRandom) {
+  const bytes = new Uint8Array(16);
+  const fill = typeof fillRandom === 'function'
+    ? fillRandom
+    : (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function'
+      ? array => globalThis.crypto.getRandomValues(array)
+      : null);
+  if (!fill) throw new Error('這個瀏覽器不支援安全亂數，請換一個新版的瀏覽器。');
+  fill(bytes);
+  // 256 是 32 的倍數，取餘數不會偏向某些字元。
+  const chars = Array.from(bytes, byte => SETUP_CODE_ALPHABET[byte % SETUP_CODE_ALPHABET.length]).join('');
+  return chars.match(/.{4}/g).join('-');
+}
+
+export function isValidSetupCode(value) {
+  return /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/.test(String(value || ''));
+}
+
+/**
  * 判斷某個步驟是否「建議先完成上一步」。
  * 使用者可以自由跳步驟，但 UI 會在用前面步驟還沒通過時給一句提醒。
  *
@@ -1011,6 +1044,10 @@ function createEmptyState() {
     siteUrl: '',
     supabaseUrl: '',
     publishableKey: '',
+    // 設定碼（SETUP_TOKEN）。跟 CRON_SECRET 不同，它**要**存起來：
+    // 第 5 步貼進 Vercel、第 6 步又要填進網站，中間重新整理不能換一組。
+    // 它只在「完成第一次設定」前有用，之後就是一串沒有意義的字。
+    setupCode: '',
     // 每一步最後一次的驗證結果：{ state, message, at }
     verifications: {},
     // 使用者手動按過「下一步」的紀錄（用來算進度）
@@ -1038,7 +1075,13 @@ function main() {
   bindSiteBackendCheck(elements, state);
 
   renderMigrationSql(elements, doc);
-  renderDeploySection(elements);
+  if (!state.setupCode) {
+    try {
+      state.setupCode = generateSetupCode();
+      saveState(state);
+    } catch { /* 不支援安全亂數：renderDeploySection 會顯示錯誤訊息 */ }
+  }
+  renderDeploySection(elements, state);
   bindNavigation(elements, state);
   bindResetButton(elements, state);
 
@@ -1078,6 +1121,8 @@ function collectElements(doc) {
     deployEnvUrl: doc.getElementById('deployEnvUrl'),
     deployEnvKey: doc.getElementById('deployEnvKey'),
     deployEnvCron: doc.getElementById('deployEnvCron'),
+    deployEnvSetup: doc.getElementById('deployEnvSetup'),
+    adminSetupCode: doc.getElementById('adminSetupCode'),
     dbVerifySiteBtn: doc.getElementById('dbVerifySiteBtn'),
     dbVerifySiteResult: doc.getElementById('dbVerifySiteResult'),
     deployEnvFix: doc.getElementById('deployEnvFix')
@@ -1121,6 +1166,7 @@ function loadState() {
   for (const field of PERSISTED_FIELDS) {
     if (typeof parsed[field] === 'string') merged[field] = parsed[field];
   }
+  if (isValidSetupCode(parsed.setupCode)) merged.setupCode = parsed.setupCode;
   if (typeof parsed.currentStep === 'string' && resolveStepId(parsed.currentStep)) {
     merged.currentStep = resolveStepId(parsed.currentStep);
   }
@@ -1409,9 +1455,13 @@ function syncDynamicText(elements, state) {
     }
   }
   // 「打開我的網站」這類按鈕跟著更新
+  // 連結帶上 #setup-code=…，網站的設定畫面會自動填好設定碼。
+  // # 後面的內容瀏覽器不會送到伺服器，也不會出現在 Vercel 的存取紀錄裡。
   document.querySelectorAll('[data-site-link]').forEach(link => {
     if (siteUrl) {
-      link.href = siteUrl;
+      link.href = state.setupCode
+        ? `${siteUrl.replace(/\/+$/, '')}/#setup-code=${encodeURIComponent(state.setupCode)}`
+        : siteUrl;
       link.removeAttribute('aria-disabled');
       link.classList.remove('is-disabled');
     } else {
@@ -1541,7 +1591,7 @@ function resolveCopyText(button) {
 
 // 顯示在 Vercel 部署表單上的說明（使用者填的時候看得到）。
 const CRON_ENV_DESCRIPTION = '前三個在 Supabase 專案的 Project Settings → API Keys（網址在專案首頁）；'
-  + 'CRON_SECRET 貼引導網頁幫你產生的那串亂數。';
+  + 'CRON_SECRET 與 SETUP_TOKEN 貼引導網頁幫你產生的值。';
 
 function resolveDeployUrl() {
   try {
@@ -2120,6 +2170,15 @@ export async function checkSiteBackend(siteUrl) {
           + '請回第 4 步「建立資料表」，把整份語法貼進 Supabase 的 SQL Editor 按一次 RUN。'
       };
     }
+    if (payload.setupTokenConfigured === false && !payload.setupComplete) {
+      return {
+        tone: 'warn',
+        message: '網站已經連上資料庫，但還沒設定 <code>SETUP_TOKEN</code>（設定碼），'
+          + '<strong>下一步的「第一次設定」會被擋下來</strong>。'
+          + '請到 Vercel 專案 → Settings → Environment Variables 加上 <code>SETUP_TOKEN</code>'
+          + '（值用上面表格裡的設定碼），然後 Redeploy。'
+      };
+    }
     if (payload.cronSecretConfigured === false) {
       return {
         tone: 'warn',
@@ -2613,7 +2672,18 @@ function renderMigrationSql(elements) {
 // 部署區塊
 // -----------------------------------------------------------------------------
 
-function renderDeploySection(elements) {
+function renderDeploySection(elements, state = {}) {
+  // 設定碼要完整顯示：第 6 步還要用到，使用者得看得到自己貼的是哪一組。
+  for (const node of [elements.deployEnvSetup, elements.adminSetupCode]) {
+    if (!node) continue;
+    if (state.setupCode) {
+      node.dataset.raw = state.setupCode;
+      node.textContent = state.setupCode;
+    } else {
+      node.textContent = '這個瀏覽器不支援安全亂數，請換一個新版的瀏覽器。';
+    }
+  }
+
   // 每次打開頁面都產生一組新的：值是什麼不重要，只要貼進 Vercel 的那一組就是密碼。
   // 刻意不存：重新整理後換一組也沒關係，反正還沒貼進去之前它什麼都不是。
   if (elements.deployEnvCron) {
@@ -2645,8 +2715,8 @@ function renderDeploySection(elements) {
       ['repository-url', TEMPLATE.repoUrl, '要複製的程式碼來源。你的 GitHub 會多一份自己的副本。'],
       ['project-name', TEMPLATE.defaultProjectName, 'Vercel 上這個專案的名字，也是網址的一部分。'],
       ['repository-name', TEMPLATE.defaultProjectName, '複製到你 GitHub 後，那個 repo 要叫什麼名字。'],
-      ['env', TEMPLATE.requiredEnvVars.join(','), '部署時要填的四個環境變數。填好之後，網站建起來當下就是完整可用的。'],
-      ['envDescription', CRON_ENV_DESCRIPTION, '在部署表單上說明那四個值去哪裡拿。'],
+      ['env', TEMPLATE.requiredEnvVars.join(','), '部署時要填的五個環境變數。填好之後，網站建起來當下就是完整可用的。'],
+      ['envDescription', CRON_ENV_DESCRIPTION, '在部署表單上說明那五個值去哪裡拿。'],
       ['external-id', TEMPLATE.repoUrl, '只是讓 Vercel 後台知道「這個部署從哪來的」，不影響功能。']
     ];
     paramList.innerHTML = rows.map(([name, value, explain]) => (

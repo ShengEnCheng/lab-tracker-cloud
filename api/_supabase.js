@@ -194,12 +194,12 @@ export function describeConfig() {
   };
 }
 
-// 建表語法的版本（第 4 段起才有 lab_schema_version()）。
+// 建表語法的版本（第 4 段起才有 lab_schema_version()；第 5 段把它改成回 5）。
 // /api/setup-status 與 /api/update-policy（系統設定頁）都用它提示「還沒補跑第 4 段」。
 // 第 4 段只修函式的權限檢查，不加表也不加欄位 —— 不問這個函式，永遠不知道它跑過沒。
 // 回傳：true = 已套用；false = 確定沒套用（函式不存在或版本太舊）；
 //       連線問題時當作已套用，不要因為一次網路抖動就叫人重跑 SQL。
-export const REQUIRED_SCHEMA_VERSION = 4;
+export const REQUIRED_SCHEMA_VERSION = 5;
 export async function probeSchemaVersion(url, keyConfig) {
   try {
     const response = await fetch(`${url}/rest/v1/rpc/lab_schema_version`, {

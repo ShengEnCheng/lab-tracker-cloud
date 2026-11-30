@@ -17,7 +17,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMockSupabase } from './mock-supabase.mjs';
+import { startMockSupabase, TEST_SETUP_TOKEN } from './mock-supabase.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -145,6 +145,7 @@ check('錯誤訊息逐欄列出（使用者才知道改哪一格）',
   Boolean(badSubmit.body.errors?.adminEmail && badSubmit.body.errors?.adminPassword && badSubmit.body.errors?.organizationName));
 
 const SETUP = {
+  setupToken: TEST_SETUP_TOKEN,
   organizationName: '認知神經科學研究室',
   organizationCode: 'CNC',
   adminName: '王小明',

@@ -17,7 +17,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMockSupabase } from './mock-supabase.mjs';
+import { startMockSupabase, TEST_SETUP_TOKEN } from './mock-supabase.mjs';
 import { validateLabData } from '../src/lib/schema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,6 +148,7 @@ console.log('\n2. 匯入：全新系統接收 DEMO 的資料');
 
 const server = await startServer();
 const ADMIN = {
+  setupToken: TEST_SETUP_TOKEN,
   organizationName: '認知神經科學研究室',
   organizationCode: 'CNC',
   adminName: '新管理員',

@@ -50,6 +50,7 @@ test('setup-validation：密碼規則', async (t) => {
 
   await t.test('英文加數字的 8 碼可以通過', () => {
     const result = validation.validateSetupInput({
+      setupToken: 'ABCD-EFGH-JKLM-NPQR',
       organizationName: '甲研究室',
       adminName: '王小明',
       adminEmail: 'a@example.edu',
@@ -129,9 +130,11 @@ test('setup-validation：完整輸入', async (t) => {
       adminName: ' 王小明 ',
       adminEmail: ' PI@Example.EDU ',
       adminPassword: 'abcd1234',
+      setupToken: ' abcd-efgh-jklm-npqr ',
       withSampleData: true
     });
     assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.equal(result.value.setupToken, 'ABCDEFGHJKLMNPQR');
     assert.equal(result.value.organizationName, '認知神經科學研究室');
     assert.equal(result.value.organizationCode, 'CNC');
     assert.equal(result.value.adminName, '王小明');
@@ -682,5 +685,51 @@ test('wizard：產生 CRON_SECRET', async (t) => {
       envKeys: ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY', 'CRON_SECRET']
     });
     assert.ok(new URL(url).searchParams.get('env').split(',').includes('CRON_SECRET'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 設定碼（SETUP_TOKEN）：沒有它，部署後到完成設定之間，先打開網址的人就能當管理員。
+test('setup-validation：設定碼必填', () => {
+  const result = validation.validateSetupInput({
+    organizationName: '甲研究室', adminName: '王小明', adminEmail: 'a@example.edu', adminPassword: 'abcd1234'
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.setupToken, /設定碼/);
+});
+
+test('api/setup：設定碼比對', async (t) => {
+  const { isSetupTokenValid, setupTokenConfigured } = await import('../api/setup.js');
+  const env = { SETUP_TOKEN: 'ABCD-EFGH-JKLM-NPQR' };
+  await t.test('沒設 SETUP_TOKEN：一律不放行', () => {
+    assert.equal(setupTokenConfigured({}), false);
+    assert.equal(isSetupTokenValid('', {}), false);
+    assert.equal(isSetupTokenValid('anything', {}), false);
+  });
+  await t.test('對的碼可以，大小寫、空白與減號不影響', () => {
+    assert.equal(isSetupTokenValid('ABCD-EFGH-JKLM-NPQR', env), true);
+    assert.equal(isSetupTokenValid(' abcd efgh jklm npqr ', env), true);
+  });
+  await t.test('錯的碼、少一碼都要擋', () => {
+    assert.equal(isSetupTokenValid('ABCD-EFGH-JKLM-NPQS', env), false);
+    assert.equal(isSetupTokenValid('ABCD-EFGH-JKLM-NPQ', env), false);
+  });
+});
+
+test('wizard：產生設定碼', async (t) => {
+  const wizard = await import('../wizard/wizard.js');
+  await t.test('格式是 XXXX-XXXX-XXXX-XXXX，不含容易看錯的字元', () => {
+    for (let i = 0; i < 50; i += 1) {
+      const code = wizard.generateSetupCode();
+      assert.ok(wizard.isValidSetupCode(code), code);
+      assert.doesNotMatch(code, /[01IO]/);
+    }
+  });
+  await t.test('每次都不一樣', () => {
+    assert.notEqual(wizard.generateSetupCode(), wizard.generateSetupCode());
+  });
+  await t.test('一鍵部署網址會請使用者填 SETUP_TOKEN', async () => {
+    const { TEMPLATE } = await import('../wizard/config.js');
+    assert.ok(TEMPLATE.requiredEnvVars.includes('SETUP_TOKEN'));
   });
 });

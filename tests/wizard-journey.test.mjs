@@ -315,6 +315,22 @@ async function journey() {
     const stored = Object.keys(localStorage).map(key => localStorage.getItem(key)).join('');
     return !stored.includes(raw);
   });
+  // SETUP_TOKEN（設定碼）：沒有它，部署後先打開網址的人就能當管理員。
+  // 它跟 CRON_SECRET 相反，**要**存起來：第 5 步貼進 Vercel、第 6 步還要用同一組。
+  check('一鍵部署網址也請使用者填 SETUP_TOKEN', () => {
+    return String($('#deployLink')?.href || '').includes('SETUP_TOKEN');
+  });
+  check('SETUP_TOKEN 那一列已經產生好一組 XXXX-XXXX-XXXX-XXXX 的設定碼', () => {
+    return /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/.test(document.getElementById('deployEnvSetup')?.dataset.raw || '');
+  });
+  check('第 6 步顯示的設定碼跟第 5 步是同一組', () => {
+    const a = document.getElementById('deployEnvSetup')?.dataset.raw;
+    return Boolean(a) && a === document.getElementById('adminSetupCode')?.dataset.raw;
+  });
+  check('第 6 步不再叫人「看到登入畫面就跳過」，而是提醒可能被搶先設定', () => {
+    const text = document.getElementById('panel-admin')?.textContent || document.body.textContent;
+    return text.includes('先不要使用') && !text.includes('代表已經有人設定過了，跳到第 7 步');
+  });
   check('第 5 步有「檢查網站連上了沒」按鈕', () => {
     return Boolean(document.getElementById('dbVerifySiteBtn'));
   });
@@ -328,6 +344,11 @@ async function journey() {
 
   await fillField('siteUrl', SITE);
   await clickVerify('deploy');
+  check('「開啟我的網站」連結會帶上設定碼（# 後面，不會送到伺服器）', () => {
+    const code = document.getElementById('deployEnvSetup')?.dataset.raw || '';
+    const link = document.querySelector('[data-site-link]')?.getAttribute('href') || '';
+    return Boolean(code) && link.includes('#setup-code=' + encodeURIComponent(code)) && !link.includes('?');
+  });
   check('填了網站網址後，第 5 步驗證通過（部署成功）', () => {
     return $('[data-result="deploy"]')?.dataset.state === 'pass';
   });

@@ -15,7 +15,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMockSupabase } from './mock-supabase.mjs';
+import { startMockSupabase, TEST_SETUP_TOKEN } from './mock-supabase.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -121,6 +121,7 @@ try {
   // ── 1. 空的新系統：先完成設定 ──────────────────────────────────────
   console.log('\n【新系統：完成設定】');
   const setup = await post(base, '/api/setup', {
+    setupToken: TEST_SETUP_TOKEN,
     organizationName: '測試研究室',
     organizationCode: 'TEST',
     adminName: '測試管理員',

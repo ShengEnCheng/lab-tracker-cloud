@@ -20,6 +20,13 @@ export function normalizeOrganizationCode(value) {
   return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 16);
 }
 
+// 設定碼（SETUP_TOKEN）：引導網頁產生的是 XXXX-XXXX-XXXX-XXXX 這種格式，
+// 使用者可能手打、可能多打空白或小寫。比對前兩邊都拿掉空白與減號、轉大寫，
+// 只要字元對就算對 —— 這不會降低安全性，因為長度與字元集都沒變。
+export function normalizeSetupToken(value) {
+  return String(value || '').replace(/[\s-]/g, '').toUpperCase();
+}
+
 export function normalizeOrganizationName(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').slice(0, 80);
 }
@@ -51,6 +58,11 @@ export function validateSetupInput(body) {
     errors.adminPassword = '密碼要同時包含英文字母與數字，這樣比較不容易被猜到。';
   }
 
+  // 設定碼：只檢查「有沒有填」。對不對由 api/setup.js 跟 SETUP_TOKEN 比，
+  // 這裡是純函式，拿不到伺服器的環境變數。
+  const setupToken = normalizeSetupToken(body?.setupToken);
+  if (!setupToken) errors.setupToken = '請填寫設定碼（引導網頁第 5 步產生、你貼進 Vercel 的那一組）。';
+
   const contactEmail = normalizeEmail(body?.contactEmail);
   if (contactEmail && !isValidEmail(contactEmail)) errors.contactEmail = '聯絡信箱格式看起來不對。';
 
@@ -64,6 +76,7 @@ export function validateSetupInput(body) {
       adminEmail,
       adminName,
       adminPassword: password,
+      setupToken,
       withSampleData: body?.withSampleData !== false
     }
   };

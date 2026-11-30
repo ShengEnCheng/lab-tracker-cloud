@@ -613,6 +613,68 @@ $$;
 grant execute on function public.lab_schema_version() to anon, authenticated, service_role;
 </script>
 
+<!-- 第 5 段：supabase/migrations/005_member_admin_only.sql（備份管理不能管理成員）
+     內容必須與該檔案完全一致。 -->
+<script type="text/plain" class="migration-sql" data-sql-segment data-label="第 5 段" data-filename="005_member_admin_only.sql">
+-- 研究室追蹤系統：第 5 段 —— 「備份管理」不能再管理成員（安全性更新）
+--
+-- 修正的問題：
+--   backup_admin（備份管理）原本跟 admin（主持人）共用同一組權限檢查，所以它能：
+--     - 改任何人的角色，包含把自己升成主持人；
+--     - 改研究室設定。
+--   而 api/profiles.js 的「新增成員」遇到已經存在的 email 會重設密碼並回傳新密碼，
+--   等於備份管理可以拿走主持人的帳號。文件說這個角色只「管理備份與還原」，
+--   管理員會放心發給學生 —— 實際上卻是完整的管理權。
+--
+-- 這一段之後：
+--   成員名冊（新增、改角色、停用）與研究室設定：只有 admin。
+--   備份（匯入、還原、清理、讀稽核紀錄）：admin 與 backup_admin 都可以（照舊，用 is_lab_admin()）。
+--
+-- 這一段可以重複執行，貼兩次也不會壞。資料不受影響。
+-- 注意：本檔必須在 004_security_fix.sql 之後執行（lab_schema_version() 要蓋掉 004 的版本）。
+
+do $$ begin
+  if to_regprocedure('public.is_lab_admin()') is null then
+    raise exception '請先執行 004_security_fix.sql，再執行本檔。';
+  end if;
+end $$;
+
+-- 「呼叫者是不是主持人」：只有 admin，角色是 NULL 時明確回 false。
+create or replace function public.is_lab_owner()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(public.current_lab_role()::text, '') = 'admin';
+$$;
+
+drop policy if exists "admins can insert profile" on public.lab_profiles;
+create policy "admins can insert profile"
+on public.lab_profiles for insert
+with check (public.is_lab_owner());
+
+drop policy if exists "admins can update profile" on public.lab_profiles;
+create policy "admins can update profile"
+on public.lab_profiles for update
+using (public.is_lab_owner())
+with check (public.is_lab_owner());
+
+drop policy if exists "admins can update settings" on public.lab_settings;
+create policy "admins can update settings"
+on public.lab_settings for update
+using (public.is_lab_owner())
+with check (public.is_lab_owner());
+
+-- 建表語法的版本號：5。引導網頁與系統設定頁用它判斷「這一段跑過了沒」。
+create or replace function public.lab_schema_version()
+returns integer
+language sql immutable
+as $$
+  select 5;
+$$;
+
+grant execute on function public.lab_schema_version() to anon, authenticated, service_role;
+</script>
+
 <div class="page" id="wizardApp">
 
   <header class="masthead">
@@ -1241,18 +1303,18 @@ grant execute on function public.lab_schema_version() to anon, authenticated, se
               <a href="img/vercel-clone.png" target="_blank" rel="noopener"><img src="img/vercel-clone.png" width="900" height="609" loading="lazy"
                    alt="Vercel 的 New Project 頁：上方寫 Cloning from GitHub，下面是 Git Scope、Private Repository Name、Vercel Team，最下面的 Create 按鈕用紅框標出"></a>
               <figcaption>看到 <strong>Cloning from GitHub</strong> 就對了。其他欄位照預設，按紅框的 <strong>Create</strong>。
-                下一頁就是填四個值的表單。</figcaption>
+                下一頁就是填五個值的表單。</figcaption>
             </figure>
           </li>
 
           <li class="substep">
-            <h3 class="substep-title"><span class="substep-num">2</span>把四個值貼進 Vercel 的表單，按 Deploy</h3>
+            <h3 class="substep-title"><span class="substep-num">2</span>把五個值貼進 Vercel 的表單，按 Deploy</h3>
             <p>
-              Vercel 會出現四個空格（Environment Variables），名稱已經填好了，你只要貼「值」。
+              Vercel 會出現五個空格（Environment Variables），名稱已經填好了，你只要貼「值」。
               第三個回 Supabase 拿，其他三個按這裡的「複製」：
             </p>
 
-            <div class="env-table" role="table" aria-label="部署時要填的四個環境變數">
+            <div class="env-table" role="table" aria-label="部署時要填的五個環境變數">
               <div class="env-row" role="row">
                 <div class="env-name" role="cell"><code>SUPABASE_URL</code></div>
                 <div class="env-value" role="cell"><code id="deployEnvUrl">（還沒填）</code></div>
@@ -1287,13 +1349,26 @@ grant execute on function public.lab_schema_version() to anon, authenticated, se
                           data-copy="element" data-copy-target="#deployEnvCron">複製</button>
                 </div>
               </div>
+              <div class="env-row" role="row">
+                <div class="env-name" role="cell"><code>SETUP_TOKEN</code></div>
+                <div class="env-value" role="cell"><code id="deployEnvSetup">（產生中…）</code></div>
+                <div class="env-copy" role="cell">
+                  <button type="button" class="btn btn-copy" id="deployEnvSetupCopy"
+                          data-copy="element" data-copy-target="#deployEnvSetup">複製</button>
+                </div>
+              </div>
             </div>
             <p class="plain-hint" style="margin-top:10px">
               <strong>CRON_SECRET</strong> 是保護「每日自動備份」的密碼，這個頁面已經幫你產生一組亂數，按複製貼上就好，
               不用記、也不用存（之後由 Vercel 自己帶著）。<strong>沒設的話，每日自動備份不會執行。</strong>
             </p>
             <p class="plain-hint" style="margin-top:10px">
-              四個都貼好再按 <strong>Deploy</strong>，等 1～3 分鐘，看到煙火畫面（Congratulations）就是好了。
+              <strong>SETUP_TOKEN</strong> 是「設定碼」，下一步建立管理員時要用：它確認「設定的人就是部署的人」，
+              避免別人搶先打開你的網址、把自己設成管理員。這個頁面會記住它，下一步的連結會幫你自動填好。
+              <strong>不要把設定碼傳給別人。</strong>
+            </p>
+            <p class="plain-hint" style="margin-top:10px">
+              五個都貼好再按 <strong>Deploy</strong>，等 1～3 分鐘，看到煙火畫面（Congratulations）就是好了。
               網站建起來<strong>當下就是完整可用的</strong>，不用再回頭設定。
             </p>
 
@@ -1357,10 +1432,10 @@ grant execute on function public.lab_schema_version() to anon, authenticated, se
 
               <!-- 沒過的補救：這就是上一輪漏掉的那一環，留著當保險 -->
               <div id="deployEnvFix" hidden>
-                <p style="margin-top:14px"><strong>補救方式：到 Vercel 補上這四個變數</strong></p>
+                <p style="margin-top:14px"><strong>補救方式：到 Vercel 補上這五個變數</strong></p>
                 <ol class="action-list" style="margin:10px 0 0">
                   <li>Vercel 專案 → <strong>Settings</strong> → <strong>Environment Variables</strong></li>
-                  <li>把四個變數各自加進去（名稱與值就是上面那張表）</li>
+                  <li>把五個變數各自加進去（名稱與值就是上面那張表）</li>
                   <li>到 <strong>Deployments</strong> → 最新那次右邊 <strong>⋯</strong> → <strong>Redeploy</strong>。
                     <span class="plain-hint">
                       <strong>一定要重新部署。</strong>環境變數是「部署時」才讀進去的，
@@ -1442,19 +1517,25 @@ grant execute on function public.lab_schema_version() to anon, authenticated, se
           </li>
           <li>
             應該會看到<strong>「第一次使用」</strong>的設定畫面。
-            <span class="plain-hint">如果看到的是登入畫面（要你輸入 email 和密碼），代表已經有人設定過了，跳到第 7 步。</span>
+            <span class="plain-hint">如果看到的是登入畫面（要你輸入 email 和密碼），代表這個網站已經完成設定了。
+              <strong>如果不是你自己（或你們研究室的人）設定的，請先不要使用</strong>，馬上聯絡維護者檢查。</span>
           </li>
           <li>
-            填四個欄位：
+            填這幾個欄位：
             <ul>
+              <li><strong>設定碼</strong>：從上面的連結打開會自動填好。沒有的話，複製這一組：
+                <code id="adminSetupCode">（產生中…）</code>
+                <button type="button" class="btn btn-copy" data-copy="element" data-copy-target="#adminSetupCode">複製</button>
+                <span class="plain-hint">（就是第 5 步貼進 Vercel 的 <code>SETUP_TOKEN</code>。換了電腦或清過瀏覽器的話，到 Vercel 專案 → Settings → Environment Variables 看 <code>SETUP_TOKEN</code> 的值。）</span>
+              </li>
               <li><strong>研究室名稱</strong>：例如「認知神經科學研究室」。之後畫面上會顯示這個名字。</li>
               <li><strong>你的名字</strong>：你自己的稱呼。</li>
               <li><strong>email</strong>：之後登入要用，建議用研究室的信箱。</li>
-              <li><strong>密碼</strong>：<strong>至少 8 個字元</strong>。請記下來，這把是管理員的密碼。</li>
+              <li><strong>管理員密碼</strong>：<strong>至少 8 個字元，要同時有英文字母和數字</strong>。請記下來，這把是管理員的密碼。</li>
             </ul>
           </li>
           <li>
-            按送出 / 建立。成功的話會直接進入系統，你就變成管理員了。
+            按「建立我的研究室」。看到「設定完成了」之後按「開始使用」，用剛剛的 email 和密碼登入，你就是管理員了。
           </li>
         </ol>
 

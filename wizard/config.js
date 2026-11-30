@@ -25,7 +25,7 @@ export const TEMPLATE = {
 
   // 網站執行時需要的環境變數。順序就是「一鍵部署」表單上出現的順序。
   //
-  // 為什麼是這三個、而且一個都不能少：
+  // 為什麼 Supabase 這三個一個都不能少：
   //   SUPABASE_URL / SUPABASE_PUBLISHABLE_KEY → 網站要連資料庫
   //   SUPABASE_SECRET_KEY → 建立第一個管理員帳號時要寫入受保護的資料表
   //     （api/setup.js 的 handleStatus/handleSetup 都用 supabaseConfig(true)，
@@ -38,7 +38,10 @@ export const TEMPLATE = {
   // 第四個 CRON_SECRET：保護每日備份的密碼（見 api/backup.js）。
   // 它不用去哪裡抄 —— 引導網頁在使用者的瀏覽器裡產生一組亂數，按「複製」貼上就好。
   // Vercel 看到這個變數，排程呼叫 /api/backup 時就會自動帶上它。
-  requiredEnvVars: ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY', 'CRON_SECRET'],
+  //
+  // 第五個 SETUP_TOKEN：設定碼。第一次設定時要填，確認「設定的人就是部署的人」
+  // （見 api/setup.js）。同樣由引導網頁產生，第 6 步的連結會幫使用者自動填進網站。
+  requiredEnvVars: ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY', 'CRON_SECRET', 'SETUP_TOKEN'],
   // 部署後的預設專案名稱
   defaultProjectName: 'lab-tracker',
   appDisplayName: '研究室追蹤系統'
@@ -74,7 +77,9 @@ export const WIZARD = {
   // 第 4 段（004）是安全性修正：只改函式、不加表也不加欄位，所以另外問
   // 「lab_schema_version() 這個函式在不在」。漏跑的症狀完全看不出來 ——
   // 系統一切正常，只是沒有角色的人能清光備份、覆蓋資料。
-  schemaProbeRpc: { name: 'lab_schema_version', minVersion: 4, label: '第 4 段（004，安全性修正）' },
+  //
+  // 第 5 段（005）同樣只改權限，它把 lab_schema_version() 改成回 5，所以門檻是 5。
+  schemaProbeRpc: { name: 'lab_schema_version', minVersion: 5, label: '第 4、5 段（004、005，安全性修正）' },
 
   // 步驟 2 驗證 /api/health 時，可接受的系統名稱。
   // 現行的 api/health.js 回 { app: 'lab-tracker-cloud', … }（來自 src/lib/app-info.js）。

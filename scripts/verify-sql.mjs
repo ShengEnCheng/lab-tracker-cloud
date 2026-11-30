@@ -29,7 +29,8 @@ const MIGRATIONS = [
   'supabase/migrations/001_lab_state.sql',
   'supabase/migrations/002_lab_settings.sql',
   'supabase/migrations/003_update_policy.sql',
-  'supabase/migrations/004_security_fix.sql'
+  'supabase/migrations/004_security_fix.sql',
+  'supabase/migrations/005_member_admin_only.sql'
 ];
 
 let failed = 0;
@@ -212,7 +213,7 @@ await check('關鍵函式都建立了', async () => {
   const EXPECTED = [
     'apply_lab_state_change', 'can_use_lab_data', 'create_lab_backup',
     'current_lab_role', 'import_lab_state', 'jsonb_sha256',
-    'prune_lab_backups', 'restore_lab_backup', 'is_lab_admin', 'lab_schema_version'
+    'prune_lab_backups', 'restore_lab_backup', 'is_lab_admin', 'is_lab_owner', 'lab_schema_version'
   ];
   const names = (await db.query(
     `select proname from pg_proc where pronamespace = 'public'::regnamespace`
@@ -263,10 +264,52 @@ await check('未登入（anon）不能執行備份與資料寫入函式', async 
   return `${rows.length} 個函式都收回了`;
 });
 
-await check('lab_schema_version() 回報第 4 段已套用', async () => {
+await check('lab_schema_version() 回報第 5 段已套用', async () => {
   const version = (await db.query('select public.lab_schema_version() as v')).rows[0]?.v;
-  if (Number(version) < 4) throw new Error(`版本是 ${version}`);
+  if (Number(version) < 5) throw new Error(`版本是 ${version}`);
   return `版本 ${version}`;
+});
+
+// 第 5 段修的漏洞：backup_admin 原本跟 admin 共用權限檢查，能改任何人的角色
+// （包含把自己升成主持人）。這裡用真的 RLS 跑一次：切成 authenticated 角色、
+// 讓 auth.uid() 回傳指定的人，看 update 到底改不改得動。
+await check('備份管理不能改成員角色，主持人可以（RLS 實測）', async () => {
+  const rls = await new PGlite();
+  await rls.exec(SHIMS);
+  await rls.exec(forLocalPostgres(segments.join('\n\n')));
+  const ADMIN = '00000000-0000-4000-8000-00000000000a';
+  const BACKUP = '00000000-0000-4000-8000-00000000000b';
+  await rls.exec(`
+    create or replace function auth.uid() returns uuid language sql stable
+      as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+    insert into auth.users(id, email) values ('${ADMIN}', 'a@x'), ('${BACKUP}', 'b@x');
+    insert into public.lab_profiles(id, email, role) values ('${ADMIN}', 'a@x', 'admin'), ('${BACKUP}', 'b@x', 'backup_admin');
+    insert into public.lab_settings(id, organization_name) values (1, '原本的名字');
+    grant usage on schema public, auth to authenticated;
+    grant select, insert, update on public.lab_profiles, public.lab_settings to authenticated;
+  `);
+  async function asUser(uid, sql) {
+    await rls.exec(`set test.uid = '${uid}'; set role authenticated;`);
+    try { return await rls.query(sql); } finally { await rls.exec('reset role; reset test.uid;'); }
+  }
+  const selfPromote = await asUser(BACKUP, `update public.lab_profiles set role = 'admin' where id = '${BACKUP}'`);
+  if (selfPromote.affectedRows) throw new Error('備份管理竟然能把自己升成主持人');
+  const demoteAdmin = await asUser(BACKUP, `update public.lab_profiles set active = false where id = '${ADMIN}'`);
+  if (demoteAdmin.affectedRows) throw new Error('備份管理竟然能停用主持人');
+  const renameLab = await asUser(BACKUP, `update public.lab_settings set organization_name = '被改了' where id = 1`);
+  if (renameLab.affectedRows) throw new Error('備份管理竟然能改研究室設定');
+  try {
+    await asUser(BACKUP, `insert into public.lab_profiles(id, email, role) values ('${BACKUP}', 'c@x', 'admin')`);
+    throw new Error('備份管理竟然能新增成員');
+  } catch (error) {
+    if (!/row-level security|duplicate key/.test(error.message)) throw error;
+  }
+  const ownerEdit = await asUser(ADMIN, `update public.lab_profiles set role = 'researcher' where id = '${BACKUP}'`);
+  if (ownerEdit.affectedRows !== 1) throw new Error('主持人反而改不動成員角色');
+  const ownerSettings = await asUser(ADMIN, `update public.lab_settings set organization_name = '新名字' where id = 1`);
+  if (ownerSettings.affectedRows !== 1) throw new Error('主持人反而改不動研究室設定');
+  await rls.close();
+  return '備份管理改角色／停用／改設定／新增都被擋，主持人照常可以';
 });
 
 await check('jsonb_sha256 能算出正確的雜湊', async () => {
