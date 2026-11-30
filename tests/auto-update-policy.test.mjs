@@ -144,7 +144,8 @@ async function runUpdate(labDir, args = [], env = {}) {
   return new Promise(resolve => {
     const child = spawn('bash', [join(labDir, 'scripts/apply-template-update.sh'), ...args], {
       cwd: labDir,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env }
+      // 發布閘門另外在 tests/update-gate.test.mjs 測，這裡只看「介面上的開關」。
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', TEMPLATE_GATE: 'off', ...env }
     });
     let stdout = '';
     let stderr = '';

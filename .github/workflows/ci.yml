@@ -1,0 +1,60 @@
+# 範本的 CI：每次 push 到 main、每個 PR 都跑完整測試。
+#
+# 這不只是「維護者自己看的紅綠燈」—— 各研究室的自動更新會去問 GitHub
+# 「這個 commit 的 template-ci 有沒有通過、通過多久了」，只有通過而且觀察滿
+# 24 小時的版本才會被套用（見 scripts/apply-template-update.sh 的「發布閘門」）。
+#
+# 所以兩件事不能改，改了各研究室就再也拿不到更新：
+#   · job 的 name 必須是 template-ci（研究室那邊用這個名字查）
+#   · 它必須真的由 GitHub Actions 跑（研究室只認 github-actions 這個 App）
+#
+# 這個檔案會跟著一鍵部署複製到研究室的 repo，但研究室不需要跑範本的測試，
+# 所以用 if 限定只在範本 repo 執行。
+
+name: 範本測試
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  template-ci:
+    name: template-ci
+    if: github.repository == 'ShengEnCheng/lab-tracker-cloud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CHROME_BIN: /usr/bin/google-chrome
+    steps:
+      # 用 commit sha 釘住版本：tag 可以被移動，sha 不行。
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: 設定 git 身分（自動更新的測試會建立 commit）
+        run: |
+          git config --global user.name "template-ci"
+          git config --global user.email "template-ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: 全部測試
+        run: npm run test:all
+
+      - name: 建表語法實際執行
+        run: |
+          npm install --no-save @electric-sql/pglite
+          npm run verify:sql

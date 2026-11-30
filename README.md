@@ -99,6 +99,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 2. `npm run test:all` 全部通過
 3. push 到範本 repo
 4. 程式碼更新不用另外通知：各研究室的 repo 每天會由 `.github/workflows/template-sync.yml` 自動拉新版（研究室可在「系統設定」關掉），
+   **但只會拉「範本 CI（`template-ci`）通過、而且觀察滿 24 小時」的版本**（發布閘門，見 [handover.md](docs/handover.md)），
    推上去後 Vercel 會自動重新部署。一鍵部署做出來的 repo **不是 fork**，所以沒有 Sync fork 按鈕。
 
 **資料不會受影響**，因為資料在 Supabase，不在程式碼裡。研究室更新的是程式碼，
@@ -125,6 +126,7 @@ Supabase 正在汰換舊金鑰，兩種都要支援：
 | 呼叫者角色一律「先問 Auth 是誰、再查那一列」 | RLS 讓成員讀得到所有人的資料列，取第一列會拿到管理員的角色（`api/profiles.js` 曾因此能被一般成員提權） |
 | 對 Supabase 的請求標頭一律走 `supabaseHeaders()` | 舊制金鑰只放 `apikey` 會被當成匿名、讀到 `[]`；`npm run check` 會擋手寫的 `apikey:` |
 | 使用者填的值進 HTML 一律 `escapeHtml()`；進 `onclick` 等屬性一律 `jsArg()` | 受試者姓名、研究代碼等都是成員自己填的。`escapeHtml` 在 `onclick="f('…')"` 裡擋不住（瀏覽器先把 `&#39;` 還原成 `'` 才執行），曾讓任何成員能在管理員的瀏覽器執行程式、偷走登入身分。`tests/ui.test.mjs` 情境 C 會實測 |
+| 自動更新只套用「CI 通過且觀察滿 24 小時」的版本 | 伺服器握有資料庫最高權限金鑰，範本推錯一次就是所有研究室一起中招。`apply-template-update.sh` 只認 GitHub Actions 回報的 `template-ci` 成功、且完成滿 24 小時（時間取 GitHub 的紀錄，不是 commit 日期）；查不到就不更新。範本 `main` 有分支保護（必須走 PR、CI 必須通過、不能 force push） |
 | 所有頁面送出 `X-Frame-Options: DENY` 等安全標頭（`vercel.json`） | 防止管理頁面被別的網站用 iframe 嵌入做點擊劫持 |
 | 每日備份只認 `CRON_SECRET` | `x-vercel-cron` 標頭誰都能偽造；備份只留最近 30 份，被人連敲會把舊的好備份擠掉。沒設定 `CRON_SECRET` 時一律不放行、回 503 `cron_secret_missing`；`/api/setup-status` 與系統設定頁（`/api/update-policy`）會回 `cronSecretConfigured: false` 提醒補上 |
 
