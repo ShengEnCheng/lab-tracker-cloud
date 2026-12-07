@@ -592,7 +592,7 @@ export function classifySupabaseKey(input) {
  * @param {number} probe.status HTTP 狀態碼（0 代表連線失敗）
  * @param {*}      [probe.body] 回應內容（物件、陣列、或字串都可以）
  * @param {string} [probe.tableName] 要探測的資料表名稱，預設 'lab_state'
- * @returns {{schemaInstalled: boolean, reason: string}}
+ * @returns {{schemaInstalled: boolean, reason: string, permissionDenied?: boolean}}
  */
 export function interpretSchemaProbe({ status, body, tableName } = {}) {
   const table = typeof tableName === 'string' && tableName.trim()
@@ -639,6 +639,19 @@ export function interpretSchemaProbe({ status, body, tableName } = {}) {
       schemaInstalled: false,
       reason: `資料庫說找不到「${table}」相關的東西（HTTP 404）。最可能是資料表還沒建立——`
         + '請把上面的建表語法貼到 SQL Editor 跑一次。如果你確定跑過了，請確認貼上的建表語法沒有被截斷。'
+    };
+  }
+
+  // ------------------------------------------------------- 表在，但沒有授權
+  // 42501 = PostgreSQL 的 insufficient_privilege，代表漏跑第 5 段（005）。
+  // 一定要排在 401／403 前面：匿名請求遇到 42501 時 PostgREST 回的是 401，
+  // 只看狀態碼會誤判成「金鑰不正確」，使用者重貼幾次金鑰都不會好。
+  if (code === '42501') {
+    return {
+      schemaInstalled: false,
+      permissionDenied: true,
+      reason: `資料表「${table}」已經建好，但還沒開放存取權限（缺第 5 段，005）。金鑰沒有問題，不用重貼。`
+        + '請按上面的「複製整份語法」，貼進 Supabase 的 SQL Editor 再按一次 Run（貼兩次不會壞）。'
     };
   }
 
@@ -2375,6 +2388,7 @@ async function verifySchema(state) {
   // 所以就用這個訊息，不要再加上一段重複的「資料表還沒建立」。
   const onlySecondSegmentMissing = missingNames.length === 1
     && missingNames[0] === 'lab_settings'
+    && !firstMissing.verdict.permissionDenied
     && verdicts.some(item => item.table === 'lab_state' && item.verdict.schemaInstalled);
 
   if (onlySecondSegmentMissing) {

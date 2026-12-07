@@ -487,6 +487,49 @@ test('情境：已部署的研究室還沒補跑第 4 段（安全性修正）',
 });
 
 // ---------------------------------------------------------------------------
+// 第 5 段（005）補上資料表的 GRANT。漏跑時表明明在，卻每個請求都 42501。
+// 說成「資料表還沒建立」或「金鑰不對」都會讓人往錯的方向修。
+test('情境：資料表建好了，但沒有開放存取權限（漏跑第 5 段）', async (t) => {
+  const mock = await startMockSupabase();
+  mock.applyEnv(process.env);
+  const api = await startApiServer();
+
+  for (const deniedRoles of [['anon', 'authenticated', 'service_role'], ['service_role'], ['anon']]) {
+    await t.test(`setup-status 說「缺少權限」而不是「還沒建立」（${deniedRoles.join('、')}）`, async () => {
+      mock.state.deniedRoles = deniedRoles;
+      const { body } = await jsonFetch(`${api.base}/api/setup-status`);
+      assert.equal(body.checks.schema.ok, false);
+      assert.match(body.checks.schema.message, /權限/);
+      assert.doesNotMatch(body.checks.schema.message, /還沒建立/);
+      assert.deepEqual(body.checks.schema.missing, []);
+      assert.ok(body.checks.schema.permissionDenied.includes('lab_settings'));
+    });
+  }
+
+  await t.test('/api/setup 給指引，不是丟原始的資料庫錯誤，也不會先建立帳號', async () => {
+    mock.state.deniedRoles = ['service_role'];
+    const { status, body } = await postJson(`${api.base}/api/setup`, VALID_SETUP);
+    assert.equal(status, 503);
+    assert.equal(body.error, 'permission_denied');
+    assert.match(body.message, /SQL Editor/);
+    assert.doesNotMatch(body.message, /42501/);
+    assert.equal(mock.state.authUsers.length, 0);
+  });
+
+  await t.test('補跑之後可以正常設定', async () => {
+    mock.state.deniedRoles = [];
+    const { body: before } = await jsonFetch(`${api.base}/api/setup-status`);
+    assert.equal(before.checks.schema.ok, true);
+    await postJson(`${api.base}/api/setup`, VALID_SETUP);
+    const { body } = await jsonFetch(`${api.base}/api/setup-status`);
+    assert.equal(body.setupComplete, true);
+  });
+
+  await api.close();
+  await mock.close();
+});
+
+// ---------------------------------------------------------------------------
 // 每日備份只認 CRON_SECRET。沒設定時不能默默失敗：要回 503 並說清楚原因，
 // 不然 Vercel 的排程紀錄只會看到一排 401，沒人知道備份從來沒跑過。
 test('情境：每日備份的觸發權限', async (t) => {

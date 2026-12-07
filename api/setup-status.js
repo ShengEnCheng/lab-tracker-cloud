@@ -9,7 +9,7 @@
 //   這支端點不需要登入（否則就雞生蛋蛋生雞），所以只回報「有／沒有」，
 //   不回傳任何金鑰、也不回傳任何成員的個人資料。
 
-import { sendJson, describeConfig, supabaseConfig, supabaseHeaders, applyCors, probeSchemaVersion } from './_supabase.js';
+import { sendJson, describeConfig, supabaseConfig, supabaseHeaders, applyCors, probeSchemaVersion, isPermissionDenied, GRANTS_MISSING_MESSAGE } from './_supabase.js';
 
 // 標頭一律用 supabaseHeaders()：舊制金鑰（eyJ… 的 anon / service_role）要同時放進
 // Authorization 才有對應的權限，只放 apikey 會被當成匿名請求 —— 讀到 [] 而不是報錯。
@@ -27,6 +27,8 @@ async function probeTable(url, keyConfig, table) {
     });
     const text = await response.text();
     if (response.ok) return { name: table, exists: true, status: response.status };
+    // 沒有權限 ≠ 表不存在。混為一談會叫人去建一張早就在的表。
+    if (isPermissionDenied(text)) return { name: table, exists: true, denied: true, status: response.status };
     let code = '';
     try { code = JSON.parse(text)?.code || ''; } catch { /* 非 JSON */ }
     if (response.status === 404 && code === 'PGRST205') return { name: table, exists: false, status: 404 };
@@ -180,6 +182,29 @@ export default async function handler(req, res) {
             : '資料表還沒建立。請回到引導網頁第 4 步「建立資料表」，把語法貼進 Supabase 的 SQL Editor 執行。',
           missing
         }
+      }
+    });
+  }
+
+  // 表都在，但有沒有授權（第 5 段，005）。
+  // 伺服器金鑰要另外問：只有它沒授權時，下面的 readSettings 會讀不到東西，
+  // 看起來就像「還沒有人設定過」，完全指錯方向。
+  const secret = supabaseConfig(true);
+  const serverProbes = secret
+    ? await Promise.all(TABLE_PROBES.map(table => probeTable(config.url, secret, table)))
+    : [];
+  const permissionDenied = [...new Set([...probes, ...serverProbes].filter(probe => probe.denied).map(probe => probe.name))];
+  if (permissionDenied.length) {
+    return sendJson(res, 200, {
+      app: APP_NAME,
+      displayName: APP_DISPLAY_NAME,
+      version: APP_VERSION,
+      backendConfigured: true,
+      setupComplete: false,
+      organization: null,
+      checks: {
+        database: { ok: true, message: '資料庫連線正常。' },
+        schema: { ok: false, message: GRANTS_MISSING_MESSAGE, missing: [], permissionDenied }
       }
     });
   }

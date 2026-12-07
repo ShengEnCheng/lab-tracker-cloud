@@ -29,7 +29,8 @@ const MIGRATIONS = [
   'supabase/migrations/001_lab_state.sql',
   'supabase/migrations/002_lab_settings.sql',
   'supabase/migrations/003_update_policy.sql',
-  'supabase/migrations/004_security_fix.sql'
+  'supabase/migrations/004_security_fix.sql',
+  'supabase/migrations/005_table_grants.sql'
 ];
 
 let failed = 0;
@@ -150,6 +151,12 @@ const SHIMS = `
     if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
     if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role; end if;
   end $$;
+  alter role service_role bypassrls;
+
+  -- 模擬「不自動授權」的 Supabase 專案：新資料表本來就沒有權限，
+  -- 函式則要收回 PostgreSQL 預設給所有人的執行權限。
+  -- 這樣 migration 漏寫任何一個 GRANT，下面的檢查都會失敗。
+  alter default privileges revoke execute on functions from public;
 `;
 
 await db.exec(SHIMS);
@@ -267,6 +274,71 @@ await check('lab_schema_version() 回報第 4 段已套用', async () => {
   const version = (await db.query('select public.lab_schema_version() as v')).rows[0]?.v;
   if (Number(version) < 4) throw new Error(`版本是 ${version}`);
   return `版本 ${version}`;
+});
+
+// 第 5 段修的問題：漏了資料表的 GRANT，連伺服器金鑰都會得到 42501。
+// 新增資料表時這裡會失敗，提醒你一併決定誰能存取。
+const ALL_TABLES_SELECT = Object.fromEntries(EXPECTED_TABLES.map(name => [name, ['SELECT']]));
+const EXPECTED_GRANTS = {
+  service_role: Object.fromEntries(EXPECTED_TABLES.map(name => [name, ['SELECT', 'INSERT', 'UPDATE']])),
+  authenticated: { ...ALL_TABLES_SELECT, lab_settings: ['SELECT', 'UPDATE'] },
+  anon: { lab_profiles: ['SELECT'], lab_state: ['SELECT'], lab_settings: ['SELECT'] }
+};
+
+await check('每一張表的存取權限剛好符合預期（不多也不少）', async () => {
+  const problems = [];
+  for (const [role, grants] of Object.entries(EXPECTED_GRANTS)) {
+    for (const table of tables) {
+      for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+        const actual = (await db.query(
+          'select has_table_privilege($1, $2, $3) as ok', [role, `public.${table}`, privilege]
+        )).rows[0].ok;
+        const expected = (grants[table] || []).includes(privilege);
+        if (actual !== expected) problems.push(`${role} ${expected ? '缺少' : '多了'} ${table} 的 ${privilege}`);
+      }
+    }
+  }
+  if (problems.length) throw new Error(problems.join('；'));
+  return `${tables.length} 張表 × ${Object.keys(EXPECTED_GRANTS).length} 種身分`;
+});
+
+// 只看權限表不夠：RLS 政策會呼叫函式，函式沒有執行權限時查詢一樣會 42501。
+// 所以真的切換身分去查，而且表裡要有資料，才知道 RLS 有沒有擋住。
+await check('切換身分實際查詢：伺服器讀寫得到，非成員讀到 0 列', async () => {
+  const asRole = async (role, sql) => {
+    await db.exec(`set role ${role}`);
+    let rows;
+    try {
+      rows = (await db.query(sql)).rows;
+    } catch (error) {
+      // 這裡不能 reset role：交易已經中止，會蓋掉真正的錯誤。下面的 rollback 會一併還原身分。
+      throw new Error(`${role} 執行「${sql}」失敗：${error.message}`);
+    }
+    await db.exec('reset role');
+    return rows;
+  };
+  await db.exec('begin');
+  try {
+    await asRole('service_role', `insert into public.lab_settings (id, organization_name) values (1, '測試')
+      on conflict (id) do update set organization_name = excluded.organization_name`);
+    await asRole('service_role', `insert into public.lab_state (id, data) values (1, '{}')
+      on conflict (id) do update set data = excluded.data`);
+    await asRole('service_role', `insert into public.lab_audit_logs (request_id, action) values (gen_random_uuid(), 'import')`);
+    if ((await asRole('service_role', 'select id from public.lab_settings')).length !== 1) {
+      throw new Error('service_role 讀不到剛寫入的設定');
+    }
+    for (const role of ['anon', 'authenticated']) {
+      for (const table of Object.keys(EXPECTED_GRANTS[role])) {
+        const rows = await asRole(role, `select id from public.${table}`);
+        if (rows.length) throw new Error(`${role} 不是成員，卻讀到 ${table} 的 ${rows.length} 列`);
+      }
+    }
+    const changed = await asRole('authenticated', `update public.lab_settings set organization_name = 'x' returning id`);
+    if (changed.length) throw new Error('非成員竟然能改研究室設定');
+  } finally {
+    await db.exec('rollback');
+  }
+  return true;
 });
 
 await check('jsonb_sha256 能算出正確的雜湊', async () => {
