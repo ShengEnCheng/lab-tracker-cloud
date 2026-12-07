@@ -194,6 +194,20 @@ export function describeConfig() {
   };
 }
 
+// 資料庫的回應是不是「沒有權限」（PostgreSQL 42501）。
+// 要看 code 而不是狀態碼：PostgREST 對匿名請求回 401、對其他身分回 403，
+// 而金鑰錯誤也是 401。
+export function isPermissionDenied(text) {
+  try {
+    return JSON.parse(text)?.code === '42501';
+  } catch {
+    return false;
+  }
+}
+
+export const GRANTS_MISSING_MESSAGE = '資料表已經建好，但還沒開放存取權限（缺第五段語法，005）。金鑰沒有問題，不用重設。'
+  + '請回到引導網頁第 4 步「建立資料表」，按「複製整份語法」貼進 Supabase 的 SQL Editor 再執行一次（貼兩次不會壞，資料不受影響）。';
+
 // 建表語法的版本（第 4 段起才有 lab_schema_version()）。
 // /api/setup-status 與 /api/update-policy（系統設定頁）都用它提示「還沒補跑第 4 段」。
 // 第 4 段只修函式的權限檢查，不加表也不加欄位 —— 不問這個函式，永遠不知道它跑過沒。

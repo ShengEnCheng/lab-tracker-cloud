@@ -70,6 +70,9 @@ export async function startMockSupabase({ tables = null, secretKey = null } = {}
     requests: [],
     // 用來模擬「資料庫被暫停」
     down: false,
+    // 用來模擬「漏跑第 5 段」：列在這裡的身分對所有資料表都沒有權限
+    // （'anon'、'authenticated'、'service_role'）
+    deniedRoles: [],
     // 伺服器金鑰（模擬 secret / service_role）：帶著它就能繞過 RLS
     secretKey: secretKey || 'sb_secret_test_key',
     // 已登入使用者的有效 token。真實 Supabase 由 JWT 簽章驗證；
@@ -221,6 +224,17 @@ export async function startMockSupabase({ tables = null, secretKey = null } = {}
           details: null,
           hint: null,
           message: `Could not find the table 'public.${table}' in the schema cache`
+        });
+      }
+
+      // 沒有 GRANT：真實 PostgREST 對匿名回 401、對其他身分回 403，code 都是 42501
+      const role = isServerKey ? 'service_role' : (isKnownUserToken ? 'authenticated' : 'anon');
+      if (state.deniedRoles.includes(role)) {
+        return send(role === 'anon' ? 401 : 403, {
+          code: '42501',
+          details: null,
+          hint: `Grant the required privileges to the current role with: GRANT SELECT ON public.${table} TO ${role};`,
+          message: `permission denied for table ${table}`
         });
       }
 

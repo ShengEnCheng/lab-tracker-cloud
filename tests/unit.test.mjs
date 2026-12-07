@@ -372,6 +372,18 @@ test('wizard：資料表探測結果的判讀', async (t) => {
     assert.match(verdict.reason, /API Keys/);
   });
 
+  await t.test('42501 = 缺權限，就算狀態碼是 401 也不能說成金鑰不對', () => {
+    for (const status of [401, 403]) {
+      const verdict = wizard.interpretSchemaProbe({
+        status, body: { code: '42501', message: 'permission denied for table lab_state' }, tableName: 'lab_state'
+      });
+      assert.equal(verdict.schemaInstalled, false);
+      assert.equal(verdict.permissionDenied, true);
+      assert.match(verdict.reason, /權限/);
+      assert.doesNotMatch(verdict.reason, /API Keys/);
+    }
+  });
+
   await t.test('連線失敗（status 0）要講網路或暫停，不是「表沒建」', () => {
     const verdict = wizard.interpretSchemaProbe({ status: 0, body: '', tableName: 'lab_state' });
     assert.equal(verdict.schemaInstalled, false);

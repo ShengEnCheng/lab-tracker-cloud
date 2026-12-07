@@ -42,7 +42,7 @@ src/lib/                  共用邏輯（前端也用得到）
   app-info.js             版號與名稱（唯一來源）
   initial-state.js        示範資料與空白資料
   setup-validation.js     設定表單的驗證規則
-supabase/migrations/      資料庫建表語法（依序執行 001～004；004 是權限的安全修正）
+supabase/migrations/      資料庫建表語法（依序執行 001～005；004 是權限的安全修正，005 是資料表的存取權限）
 wizard/                   引導式部署網頁
 scripts/dev-server.mjs    本機開發伺服器（模擬 Vercel）
 scripts/check-project.mjs 專案結構檢查

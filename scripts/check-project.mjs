@@ -65,6 +65,8 @@ const REQUIRED_FILES = [
   'supabase/migrations/001_lab_state.sql',
   'supabase/migrations/002_lab_settings.sql',
   'supabase/migrations/003_update_policy.sql',
+  'supabase/migrations/004_security_fix.sql',
+  'supabase/migrations/005_table_grants.sql',
   // 工具
   'scripts/dev-server.mjs',
   'scripts/verify-sql.mjs',

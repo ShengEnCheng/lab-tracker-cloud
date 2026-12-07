@@ -785,6 +785,7 @@ curl https://他們的網址/api/health
 |---|---|
 | 網站說「還沒連上資料庫」 | Vercel 環境變數有沒有 `SUPABASE_URL`？補上後有沒有 Redeploy？ |
 | 網站說「資料表還沒建立」 | `002` 跑了嗎？`setup-status` 的 `checks.schema.missing` 會說缺哪張 |
+| `permission denied for table …`（42501） | 漏跑 `005`（資料表的 GRANT）。重貼整份建表語法即可，**不是金鑰問題** |
 | 資料都顯示不出來，但沒報錯 | **金鑰標頭問題**（見上面第 3 點）。用 `describeConfig()` 看 `keyStyle` |
 | 免費專案打不開 | Supabase 閒置暫停。去後台按 **Restore project** |
 | 設定畫面一直出現 | `setup_completed_at` 沒寫進去。查 `lab_settings` 那一列 |

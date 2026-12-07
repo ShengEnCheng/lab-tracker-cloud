@@ -10,7 +10,7 @@
 //   not_authorized。直接寫入（service_role 繞過 RLS）搭配明確的 updated_by，
 //   效果相同且意圖更清楚。
 
-import { sendJson, readJsonBody, supabaseConfig, supabaseHeaders } from './_supabase.js';
+import { sendJson, readJsonBody, supabaseConfig, supabaseHeaders, isPermissionDenied, GRANTS_MISSING_MESSAGE } from './_supabase.js';
 import { validateSetupInput } from '../src/lib/setup-validation.js';
 import { buildInitialState, SCHEMA_VERSION } from '../src/lib/initial-state.js';
 import { APP_VERSION } from '../src/lib/app-info.js';
@@ -35,6 +35,7 @@ async function readSetupLock(config, secret) {
   const response = await sbFetch(config, secret, '/rest/v1/lab_settings?id=eq.1&select=setup_completed_at,organization_name');
   if (!response.ok) {
     const text = await response.text().catch(() => '');
+    if (isPermissionDenied(text)) return { error: GRANTS_MISSING_MESSAGE, reason: 'permission_denied' };
     return { error: `讀取設定狀態失敗（HTTP ${response.status}）：${text.slice(0, 200)}` };
   }
   const rows = await response.json();
@@ -91,7 +92,7 @@ async function handleStatus(req, res) {
     return sendJson(res, 200, { canSetup: false, reason: 'backend_not_configured' });
   }
   const lock = await readSetupLock(config, secret);
-  if (lock.error) return sendJson(res, 200, { canSetup: false, reason: 'backend_unreachable', detail: lock.error });
+  if (lock.error) return sendJson(res, 200, { canSetup: false, reason: lock.reason || 'backend_unreachable', detail: lock.error });
   return sendJson(res, 200, {
     canSetup: !lock.completed,
     setupComplete: lock.completed,
@@ -132,7 +133,7 @@ async function handleSetup(req, res) {
   // 鎖：已經設定過就不能再設定，否則任何人都能把管理員換成自己。
   const lock = await readSetupLock(config, secret);
   if (lock.error) {
-    return sendJson(res, 503, { error: 'backend_unreachable', message: lock.error });
+    return sendJson(res, 503, { error: lock.reason || 'backend_unreachable', message: lock.error });
   }
   if (lock.completed) {
     return sendJson(res, 409, {
